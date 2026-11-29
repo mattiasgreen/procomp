@@ -23,7 +23,6 @@ sourceSets {
     }
     test {
         java.setSrcDirs(listOf("test", "gradle-test"))
-        java.exclude("TestRunner.java")
     }
 }
 
@@ -55,6 +54,18 @@ tasks.named<JavaCompile>("compileTestJava") {
 val testSourceSet = sourceSets.test.get()
 
 val webAssetsDir = layout.projectDirectory.dir("web")
+
+tasks.jar {
+    archiveFileName.set("procomp.jar")
+    manifest {
+        attributes("Main-Class" to "procomp.cli.Procomp")
+    }
+    from(webAssetsDir) {
+        into("web")
+    }
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
 
 val unitTest by tasks.registering(Test::class) {
     group = "verification"
@@ -98,6 +109,7 @@ tasks.test {
 }
 
 spotless {
+    lineEndings = com.diffplug.spotless.LineEnding.UNIX
     java {
         target("src/**/*.java", "test/**/*.java", "gradle-test/**/*.java", "e2e/*/src/**/*.java")
         trimTrailingWhitespace()
@@ -130,24 +142,29 @@ val verifyJep458 by tasks.registering(Exec::class) {
     environment("JAVA_HOME", launcher.map { it.metadata.installationPath.asFile.absolutePath }.get())
 }
 
-val verifyTestRunnerCompile by tasks.registering(Exec::class) {
+val verifyJar by tasks.registering(Exec::class) {
     group = "verification"
-    description = "Verifies offline test/TestRunner.java compiles cleanly with zero external dependencies."
-    val compiler = javaToolchains.compilerFor(java.toolchain)
-    val outDir = layout.buildDirectory.dir("verify-test-runner")
-    inputs.file(layout.projectDirectory.file("test/TestRunner.java")).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(outDir)
+    description = "Verifies the assembled procomp.jar is executable standalone with an empty classpath."
+    dependsOn(tasks.jar)
+    val launcher = javaToolchains.launcherFor(java.toolchain)
+    val jarFile = tasks.jar.flatMap { it.archiveFile }
+    val workDir = layout.buildDirectory.dir("verify-jar-workdir")
+    inputs.file(jarFile).withPathSensitivity(PathSensitivity.NAME_ONLY)
+    outputs.upToDateWhen { true }
     environment("CLASSPATH", "")
-    executable(compiler.map { it.executablePath.asFile.absolutePath }.get())
+    environment("JAVA_HOME", launcher.map { it.metadata.installationPath.asFile.absolutePath }.get())
+    executable(launcher.map { it.executablePath.asFile.absolutePath }.get())
+    workingDir(workDir)
+    doFirst {
+        workDir.get().asFile.mkdirs()
+    }
     argumentProviders.add(CommandLineArgumentProvider {
-        val dir = outDir.get().asFile
-        dir.mkdirs()
-        listOf("-encoding", "UTF-8", "-d", dir.absolutePath, "test/TestRunner.java")
+        listOf("-jar", jarFile.get().asFile.absolutePath, "--help")
     })
 }
 
 tasks.named("check") {
-    dependsOn(lint, unitTest, integrationTest, verifyJep458, verifyTestRunnerCompile)
+    dependsOn(lint, unitTest, integrationTest, verifyJep458, verifyJar)
 }
 
 val outerLoop by tasks.registering {
