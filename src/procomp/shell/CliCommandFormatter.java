@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Pure, zero-I/O formatter producing verbatim, copy-pasteable {@code procomp [--config <path>] ...}
@@ -228,6 +229,41 @@ public final class CliCommandFormatter {
         }
         if (build) {
             tokens.add("--build");
+        }
+        return join(tokens);
+    }
+
+    public String diagLogs(Optional<String> category, Optional<String> target, int limit) {
+        List<String> tokens = base("diag");
+        tokens.add("logs");
+        category.ifPresent(c -> {
+            tokens.add("--category");
+            tokens.add(quoteArg(c));
+        });
+        target.ifPresent(t -> {
+            tokens.add("--target");
+            tokens.add(quoteArg(t));
+        });
+        if (limit > 0) {
+            tokens.add("-n");
+            tokens.add(Integer.toString(limit));
+        }
+        return join(tokens);
+    }
+
+    public String diagCommands(boolean includeProbes, Optional<String> target, int limit) {
+        List<String> tokens = base("diag");
+        tokens.add("commands");
+        if (includeProbes) {
+            tokens.add("--all-probes");
+        }
+        target.ifPresent(t -> {
+            tokens.add("--target");
+            tokens.add(quoteArg(t));
+        });
+        if (limit > 0) {
+            tokens.add("-n");
+            tokens.add(Integer.toString(limit));
         }
         return join(tokens);
     }

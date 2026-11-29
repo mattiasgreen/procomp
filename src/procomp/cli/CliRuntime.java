@@ -2,16 +2,23 @@ package procomp.cli;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.diagnostics.DiagnosticEvent;
+import procomp.core.diagnostics.ShellCommandFormatter;
+import procomp.core.diagnostics.ShellDialect;
 import procomp.platform.FsConfigSource;
+import procomp.platform.FsDiagnosticStore;
 import procomp.platform.FsGitHooksStore;
 import procomp.platform.FsProjectFiles;
 import procomp.platform.FsStateStore;
+import procomp.platform.HostEnvironment;
 import procomp.platform.JdkHttpClient;
 import procomp.platform.OsGitRepositoryReader;
 import procomp.platform.OsPortScanner;
 import procomp.platform.OsProcessRunner;
 import procomp.platform.SystemClock;
 import procomp.shell.BuildShell;
+import procomp.shell.DiagnosticSession;
+import procomp.shell.DiagnosticShell;
 import procomp.shell.GatewayShell;
 import procomp.shell.GitHooksShell;
 import procomp.shell.GitShell;
@@ -24,6 +31,7 @@ import procomp.shell.RoutingShell;
 import procomp.shell.StatusShell;
 import procomp.shell.ports.Clock;
 import procomp.shell.ports.ConfigSource;
+import procomp.shell.ports.DiagnosticStore;
 import procomp.shell.ports.GitHooksStore;
 import procomp.shell.ports.GitRepositoryReader;
 import procomp.shell.ports.HttpClient;
@@ -35,15 +43,14 @@ import procomp.shell.ports.ProjectFiles;
 import procomp.shell.ports.StateStore;
 
 import java.io.PrintWriter;
-import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
+import java.time.ZoneId;
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
  * CLI runtime context wrapping {@link ProcompRuntime} with CLI output streams,
- * exit-code handling, and CLI stdout log streaming.
+ * exit-code handling, ISO-8601 verbose diagnostics, and CLI stdout log streaming.
  */
 public final class CliRuntime {
 
@@ -51,16 +58,31 @@ public final class CliRuntime {
     private final ProcompRuntime logsRuntime;
     private final PrintWriter out;
     private final PrintWriter err;
+    private final ZoneId displayZone;
+    private final ShellDialect defaultShellDialect;
 
-    private CliRuntime(ProcompRuntime runtime, PrintWriter out, PrintWriter err) {
+    private CliRuntime(
+        ProcompRuntime runtime,
+        PrintWriter out,
+        PrintWriter err,
+        ZoneId displayZone,
+        ShellDialect defaultShellDialect
+    ) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.out = Objects.requireNonNull(out, "out");
         this.err = Objects.requireNonNull(err, "err");
+        this.displayZone = Objects.requireNonNull(displayZone, "displayZone");
+        this.defaultShellDialect = Objects.requireNonNull(defaultShellDialect, "defaultShellDialect");
         ProgressObserver delegateObserver = runtime.observer();
         ProgressObserver cliLogsObserver = new ProgressObserver() {
             @Override
             public boolean diagnosticsEnabled() {
                 return delegateObserver.diagnosticsEnabled();
+            }
+
+            @Override
+            public String runId() {
+                return delegateObserver.runId();
             }
 
             @Override
@@ -76,9 +98,11 @@ public final class CliRuntime {
     }
 
     static CliRuntime system(PrintWriter out, PrintWriter err) {
+        FsStateStore stateStore = new FsStateStore();
         return builder(out, err)
             .configSource(new FsConfigSource())
-            .stateStore(new FsStateStore())
+            .stateStore(stateStore)
+            .diagnosticStore(new FsDiagnosticStore(stateStore))
             .processRunner(new OsProcessRunner())
             .portScanner(new OsPortScanner())
             .httpClient(new JdkHttpClient())
@@ -91,7 +115,7 @@ public final class CliRuntime {
     }
 
     public static CliRuntime of(ProcompRuntime runtime, PrintWriter out, PrintWriter err) {
-        return new CliRuntime(runtime, out, err);
+        return new CliRuntime(runtime, out, err, HostEnvironment.localZone(), HostEnvironment.defaultShellDialect());
     }
 
     static Builder builder(PrintWriter out, PrintWriter err) {
@@ -102,8 +126,15 @@ public final class CliRuntime {
         return runtime;
     }
 
+    ZoneId displayZone() {
+        return displayZone;
+    }
+
+    ShellDialect defaultShellDialect() {
+        return defaultShellDialect;
+    }
+
     CliRuntime withVerbose() {
-        Instant startedAt = runtime.clock().map(Clock::now).orElseGet(Instant::now);
         ProgressObserver delegate = runtime.observer();
         ProgressObserver verboseObserver = new ProgressObserver() {
             @Override
@@ -112,29 +143,45 @@ public final class CliRuntime {
             }
 
             @Override
+            public String runId() {
+                return delegate.runId();
+            }
+
+            @Override
             public void onEvent(ProgressEvent event) {
                 switch (event) {
+                    case ProgressEvent.StructuredDiagnostic(DiagnosticEvent diagEvent) -> {
+                        printFormattedLine(ShellCommandFormatter.formatEventLine(diagEvent, displayZone, defaultShellDialect));
+                        delegate.onEvent(event);
+                    }
                     case ProgressEvent.Diagnostic(ProgressObserver.DiagnosticCategory category, String message) -> {
-                        printVerboseLine(startedAt, category.label(), message);
+                        printVerboseLine(category.label(), message);
                         if (delegate.diagnosticsEnabled()) {
                             delegate.onEvent(event);
                         }
                     }
                     case ProgressEvent.StatusMessage(String target, String message) -> {
-                        printVerboseLine(startedAt, target, message);
+                        printVerboseLine(target, message);
                         delegate.onEvent(event);
                     }
                     case ProgressEvent.LogLine _ -> delegate.onEvent(event);
                 }
             }
         };
-        return new CliRuntime(runtime.withObserver(verboseObserver), out, err);
+        return new CliRuntime(runtime.withObserver(verboseObserver), out, err, displayZone, defaultShellDialect);
     }
 
-    private void printVerboseLine(Instant startedAt, String category, String message) {
+    CliRuntime withDiagnosticSession(DiagnosticSession session) {
+        return new CliRuntime(runtime.withObserver(session), out, err, displayZone, defaultShellDialect);
+    }
+
+    private void printVerboseLine(String category, String message) {
         Instant now = runtime.clock().map(Clock::now).orElseGet(Instant::now);
-        long elapsedMs = Math.max(0L, Duration.between(startedAt, now).toMillis());
-        String formatted = String.format(Locale.ROOT, "[+%.3fs] [%s] %s", elapsedMs / 1000.0, category, message);
+        String ts = ShellCommandFormatter.formatLocalTimestamp(now, displayZone);
+        printFormattedLine(ts + " [" + category + "] " + message);
+    }
+
+    private void printFormattedLine(String formatted) {
         synchronized (err) {
             err.println(formatted);
             err.flush();
@@ -202,6 +249,10 @@ public final class CliRuntime {
         return runtime.statusShell();
     }
 
+    Result<DiagnosticShell, DomainError> diagnosticShell() {
+        return runtime.diagnosticShell();
+    }
+
     static final class Builder {
 
         private final PrintWriter out;
@@ -209,6 +260,8 @@ public final class CliRuntime {
         private final ProcompRuntime.Builder runtimeBuilder = ProcompRuntime.builder()
             .clock(new SystemClock())
             .observer(ProgressObserver.noop());
+        private ZoneId displayZone = HostEnvironment.localZone();
+        private ShellDialect defaultShellDialect = HostEnvironment.defaultShellDialect();
 
         private Builder(PrintWriter out, PrintWriter err) {
             this.out = Objects.requireNonNull(out, "out");
@@ -222,6 +275,11 @@ public final class CliRuntime {
 
         Builder stateStore(StateStore stateStore) {
             runtimeBuilder.stateStore(stateStore);
+            return this;
+        }
+
+        Builder diagnosticStore(DiagnosticStore diagnosticStore) {
+            runtimeBuilder.diagnosticStore(diagnosticStore);
             return this;
         }
 
@@ -265,8 +323,18 @@ public final class CliRuntime {
             return this;
         }
 
+        Builder displayZone(ZoneId displayZone) {
+            this.displayZone = Objects.requireNonNull(displayZone, "displayZone");
+            return this;
+        }
+
+        Builder defaultShellDialect(ShellDialect defaultShellDialect) {
+            this.defaultShellDialect = Objects.requireNonNull(defaultShellDialect, "defaultShellDialect");
+            return this;
+        }
+
         CliRuntime build() {
-            return new CliRuntime(runtimeBuilder.build(), out, err);
+            return new CliRuntime(runtimeBuilder.build(), out, err, displayZone, defaultShellDialect);
         }
     }
 }

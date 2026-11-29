@@ -1,9 +1,12 @@
 package procomp.shell.ports;
 
+import procomp.core.diagnostics.DiagnosticEvent;
+
 import java.util.Objects;
 
 /**
- * Modality-supplied callback receiving progress updates and streamed log output from shell use cases.
+ * Modality-supplied callback receiving progress updates, streamed log output, and structured diagnostics
+ * from shell use cases.
  */
 public interface ProgressObserver {
 
@@ -11,6 +14,15 @@ public interface ProgressObserver {
 
     default boolean diagnosticsEnabled() {
         return false;
+    }
+
+    default String runId() {
+        return "run";
+    }
+
+    default void emit(DiagnosticEvent event) {
+        Objects.requireNonNull(event, "event must not be null");
+        onEvent(new ProgressEvent.StructuredDiagnostic(event));
     }
 
     default void diagnostic(DiagnosticCategory category, String message) {
@@ -38,9 +50,22 @@ public interface ProgressObserver {
         public String label() {
             return label;
         }
+
+        public procomp.core.diagnostics.DiagnosticCategory toCore() {
+            return switch (this) {
+                case CONFIG -> procomp.core.diagnostics.DiagnosticCategory.CONFIG;
+                case DISCOVERY -> procomp.core.diagnostics.DiagnosticCategory.DISCOVERY;
+                case PROCESS -> procomp.core.diagnostics.DiagnosticCategory.PROCESS;
+                case GATEWAY -> procomp.core.diagnostics.DiagnosticCategory.GATEWAY;
+            };
+        }
     }
 
-    sealed interface ProgressEvent permits ProgressEvent.StatusMessage, ProgressEvent.LogLine, ProgressEvent.Diagnostic {
+    sealed interface ProgressEvent permits
+        ProgressEvent.StatusMessage,
+        ProgressEvent.LogLine,
+        ProgressEvent.Diagnostic,
+        ProgressEvent.StructuredDiagnostic {
 
         record StatusMessage(String target, String message) implements ProgressEvent {
             public StatusMessage {
@@ -60,6 +85,12 @@ public interface ProgressObserver {
             public Diagnostic {
                 Objects.requireNonNull(category);
                 Objects.requireNonNull(message);
+            }
+        }
+
+        record StructuredDiagnostic(DiagnosticEvent event) implements ProgressEvent {
+            public StructuredDiagnostic {
+                Objects.requireNonNull(event);
             }
         }
     }

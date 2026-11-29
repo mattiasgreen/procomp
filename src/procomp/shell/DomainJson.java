@@ -6,6 +6,10 @@ import procomp.core.build.ObservedBuildRun;
 import procomp.core.common.DomainError;
 import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
+import procomp.core.diagnostics.DiagnosticCodec;
+import procomp.core.diagnostics.DiagnosticEvent;
+import procomp.core.diagnostics.ShellCommandFormatter;
+import procomp.core.diagnostics.ShellDialect;
 import procomp.core.gateway.GatewayDriftReport;
 import procomp.core.gateway.RouteDrift;
 import procomp.core.gateway.StaleManagedMapping;
@@ -828,8 +832,24 @@ public final class DomainJson {
                 root.put("category", Json.str(category.label()));
                 root.put("message", Json.str(message));
             }
+            case ProgressEvent.StructuredDiagnostic(DiagnosticEvent diagEvent) -> {
+                return DiagnosticCodec.toJsonObject(diagEvent);
+            }
         }
         return Json.obj(root);
+    }
+
+    public static JsonValue.JsonObject diagnosticEventForApi(DiagnosticEvent event) {
+        Objects.requireNonNull(event, "event must not be null");
+        JsonValue.JsonObject base = DiagnosticCodec.toJsonObject(event);
+        if (!(event instanceof DiagnosticEvent.CommandExecuted cmd)) {
+            return base;
+        }
+        Map<String, JsonValue> enriched = new LinkedHashMap<>(base.fields());
+        enriched.put("powershell", Json.str(ShellCommandFormatter.formatCommand(cmd, ShellDialect.POWERSHELL)));
+        enriched.put("bash", Json.str(ShellCommandFormatter.formatCommand(cmd, ShellDialect.BASH)));
+        enriched.put("raw", Json.str(ShellCommandFormatter.formatCommand(cmd, ShellDialect.RAW)));
+        return Json.obj(enriched);
     }
 
     private static void appendGatewayStatusFields(Map<String, JsonValue> target, GatewayStatusReport report) {

@@ -615,13 +615,23 @@ public final class ProjectResolver {
         configEnvLayer.putAll(svc.env());
 
         Map<String, String> finalEnv = new LinkedHashMap<>(envFromFiles);
+        Map<String, EnvProvenance> finalEnvProvenance = new LinkedHashMap<>();
+        for (String key : envFromFiles.keySet()) {
+            finalEnvProvenance.put(key, EnvProvenance.EnvFile.INSTANCE);
+        }
         for (Map.Entry<String, String> entry : configEnvLayer.entrySet()) {
             String ctx = "services." + name + ".env." + entry.getKey();
             Result<String, DomainError> tplExpanded = TemplateExpander.expandScalar(entry.getValue(), vars, Set.of(), ctx);
             if (tplExpanded.isErr()) return tplExpanded.castError();
-            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(okVal(tplExpanded), hostEnv, ctx);
+            String afterTpl = okVal(tplExpanded);
+            List<String> hostRefs = EnvFileParser.extractHostEnvRefNames(afterTpl);
+            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(afterTpl, hostEnv, ctx);
             if (hostExpanded.isErr()) return hostExpanded.castError();
             finalEnv.put(entry.getKey(), okVal(hostExpanded));
+            finalEnvProvenance.put(
+                entry.getKey(),
+                hostRefs.isEmpty() ? EnvProvenance.ConfigLiteral.INSTANCE : new EnvProvenance.HostEnvRef(hostRefs)
+            );
         }
 
         Result<Optional<ServiceBuildConfig>, DomainError> buildConfigRes = resolveServiceBuildConfig(
@@ -645,7 +655,7 @@ public final class ProjectResolver {
             artifactGlob,
             rt.artifactExclude(),
             okVal(cmdRes),
-            SecretEnv.of(finalEnv),
+            SecretEnv.of(finalEnv, finalEnvProvenance),
             effectiveEnvFiles
         ));
     }
@@ -704,20 +714,30 @@ public final class ProjectResolver {
         buildConfigEnvLayer.putAll(svc.env());
 
         Map<String, String> finalBuildEnv = new LinkedHashMap<>(envFromFiles);
+        Map<String, EnvProvenance> finalBuildEnvProvenance = new LinkedHashMap<>();
+        for (String key : envFromFiles.keySet()) {
+            finalBuildEnvProvenance.put(key, EnvProvenance.EnvFile.INSTANCE);
+        }
         for (Map.Entry<String, String> entry : buildConfigEnvLayer.entrySet()) {
             String ctx = "services." + name + ".buildEnv." + entry.getKey();
             Result<String, DomainError> tplExpanded = TemplateExpander.expandScalar(entry.getValue(), vars, Set.of(), ctx);
             if (tplExpanded.isErr()) return tplExpanded.castError();
-            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(okVal(tplExpanded), hostEnv, ctx);
+            String afterTpl = okVal(tplExpanded);
+            List<String> hostRefs = EnvFileParser.extractHostEnvRefNames(afterTpl);
+            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(afterTpl, hostEnv, ctx);
             if (hostExpanded.isErr()) return hostExpanded.castError();
             finalBuildEnv.put(entry.getKey(), okVal(hostExpanded));
+            finalBuildEnvProvenance.put(
+                entry.getKey(),
+                hostRefs.isEmpty() ? EnvProvenance.ConfigLiteral.INSTANCE : new EnvProvenance.HostEnvRef(hostRefs)
+            );
         }
 
         return Result.ok(Optional.of(new ServiceBuildConfig(
             builderName,
             okVal(buildCmdRes),
             buildWorkingDir,
-            SecretEnv.of(finalBuildEnv)
+            SecretEnv.of(finalBuildEnv, finalBuildEnvProvenance)
         )));
     }
 
@@ -766,13 +786,23 @@ public final class ProjectResolver {
         if (healthRes.isErr()) return healthRes.castError();
 
         Map<String, String> gwEnv = new LinkedHashMap<>(topEnvFileOverlay);
+        Map<String, EnvProvenance> gwEnvProvenance = new LinkedHashMap<>();
+        for (String key : topEnvFileOverlay.keySet()) {
+            gwEnvProvenance.put(key, EnvProvenance.EnvFile.INSTANCE);
+        }
         for (Map.Entry<String, String> entry : gw.env().entrySet()) {
             String ctx = "gateway.env." + entry.getKey();
             Result<String, DomainError> tplExpanded = TemplateExpander.expandScalar(entry.getValue(), gwVars, Set.of(), ctx);
             if (tplExpanded.isErr()) return tplExpanded.castError();
-            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(okVal(tplExpanded), hostEnv, ctx);
+            String afterTpl = okVal(tplExpanded);
+            List<String> hostRefs = EnvFileParser.extractHostEnvRefNames(afterTpl);
+            Result<String, DomainError> hostExpanded = EnvFileParser.expandHostEnvRefs(afterTpl, hostEnv, ctx);
             if (hostExpanded.isErr()) return hostExpanded.castError();
             gwEnv.put(entry.getKey(), okVal(hostExpanded));
+            gwEnvProvenance.put(
+                entry.getKey(),
+                hostRefs.isEmpty() ? EnvProvenance.ConfigLiteral.INSTANCE : new EnvProvenance.HostEnvRef(hostRefs)
+            );
         }
 
         Map<String, String> resolvedProxyHeaders = new LinkedHashMap<>();
@@ -821,7 +851,7 @@ public final class ProjectResolver {
             normalizeHealthPath(okVal(healthRes)),
             okVal(cmdRes),
             workingDir,
-            SecretEnv.of(gwEnv),
+            SecretEnv.of(gwEnv, gwEnvProvenance),
             resolvedProxyHeaders,
             resolvedFallbackRemote
         )));

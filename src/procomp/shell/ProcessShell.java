@@ -515,6 +515,7 @@ public final class ProcessShell {
             resolvedCmd,
             service.workingDir(),
             service.env().asMap(),
+            service.env().displayValues(),
             stdoutLog,
             stderrLog
         );

@@ -6,6 +6,9 @@ import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.diagnostics.DiagnosticCategory;
+import procomp.core.diagnostics.DiagnosticEvent;
+import procomp.core.diagnostics.ShellDialect;
 import procomp.core.git.GitHooksInstallResult;
 import procomp.core.git.GitHooksReport;
 import procomp.core.process.InspectionReport;
@@ -17,6 +20,8 @@ import procomp.shell.BuildShell;
 import procomp.shell.BuildShell.BuildRequest;
 import procomp.shell.BuildShell.CancelResult;
 import procomp.shell.CliCommandFormatter;
+import procomp.shell.DiagnosticSession;
+import procomp.shell.DiagnosticShell;
 import procomp.shell.DomainJson;
 import procomp.shell.GatewayShell;
 import procomp.shell.GatewayShell.GatewayReconcileResult;
@@ -50,11 +55,14 @@ import procomp.shell.ProjectLoader.LoadedProject;
 import procomp.shell.RoutingShell;
 import procomp.shell.StatusShell;
 import procomp.shell.StatusShell.EstateStatus;
+import procomp.shell.ports.Clock;
+import procomp.shell.ports.DiagnosticStore.DiagnosticQuery;
 import procomp.shell.ports.ProgressObserver.ProgressEvent;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -180,6 +188,53 @@ public final class ApiRouter {
         Objects.requireNonNull(request, "request must not be null");
         String method = request.method();
         String path = request.path();
+        Optional<Clock> clockOpt = runtime.clock();
+        Instant startedAt = clockOpt.map(Clock::now).orElseGet(Instant::now);
+        String runId = DiagnosticSession.newRunId();
+        boolean recordSession = !"/api/diagnostics".equals(path);
+        Optional<DiagnosticSession> sessionOpt = Optional.empty();
+        if (recordSession && clockOpt.isPresent()) {
+            DiagnosticSession session = new DiagnosticSession(runId, runtime.diagnosticStore(), clockOpt.get(), runtime.observer());
+            Result<LoadedProject, DomainError> preLoaded = projectHolder.current();
+            if (preLoaded instanceof Result.Ok<LoadedProject, DomainError>(LoadedProject loaded)) {
+                session.bindProject(loaded.project().name());
+            }
+            session.emit(new DiagnosticEvent.SessionStarted(
+                startedAt,
+                runId,
+                DiagnosticCategory.WEB,
+                Optional.empty(),
+                "web",
+                method + " " + path,
+                System.getProperty("os.name", "unknown"),
+                System.getProperty("os.arch", "unknown"),
+                System.getProperty("java.version", "unknown")
+            ));
+            sessionOpt = Optional.of(session);
+        }
+        ApiResponse response = dispatch(request);
+        if (sessionOpt.isPresent()) {
+            DiagnosticSession session = sessionOpt.get();
+            Instant finishedAt = clockOpt.map(Clock::now).orElseGet(Instant::now);
+            long durationMs = Math.max(0L, Duration.between(startedAt, finishedAt).toMillis());
+            session.emit(new DiagnosticEvent.SessionFinished(
+                finishedAt,
+                runId,
+                DiagnosticCategory.WEB,
+                Optional.empty(),
+                "web",
+                method + " " + path,
+                response.statusCode(),
+                durationMs,
+                response.statusCode() >= 400 ? Optional.of("HTTP " + response.statusCode()) : Optional.empty()
+            ));
+        }
+        return response;
+    }
+
+    private ApiResponse dispatch(ApiRequest request) {
+        String method = request.method();
+        String path = request.path();
 
         if (isMutatingMethod(method)) {
             Optional<DomainError> csrfErr = checkCsrf(request);
@@ -198,6 +253,13 @@ public final class ApiRouter {
                 return methodNotAllowed(method, "GET");
             }
             return handleStatus();
+        }
+
+        if ("/api/diagnostics".equals(path)) {
+            if (!"GET".equals(method)) {
+                return methodNotAllowed(method, "GET");
+            }
+            return handleDiagnostics(request.rawQuery());
         }
 
         if ("/api/routes".equals(path)) {
@@ -1583,6 +1645,96 @@ public final class ApiRouter {
         }
         LogPageResult result = ((Result.Ok<LogPageResult, DomainError>) logsRes).value();
         return okEnvelope(logPageJson(result), cliCommand);
+    }
+
+    private ApiResponse handleDiagnostics(String rawQuery) {
+        Result<Map<String, String>, DomainError> queryRes = parseQuery(rawQuery);
+        if (queryRes instanceof Result.Err<Map<String, String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Map<String, String> query = ((Result.Ok<Map<String, String>, DomainError>) queryRes).value();
+
+        String kind = query.getOrDefault("kind", "all").trim().toLowerCase(Locale.ROOT);
+        boolean commandsOnly;
+        if ("commands".equals(kind)) {
+            commandsOnly = true;
+        } else if ("all".equals(kind) || kind.isEmpty()) {
+            commandsOnly = false;
+        } else {
+            return errorResponse(
+                400,
+                DomainError.of("INVALID_REQUEST", "Invalid query parameter 'kind': expected 'all' or 'commands'"),
+                ""
+            );
+        }
+
+        boolean defaultIncludeProbes = !commandsOnly;
+        Result<Boolean, DomainError> probesRes = parseOptionalQueryBoolean(query, "includeProbes", defaultIncludeProbes);
+        if (probesRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        boolean includeProbes = ((Result.Ok<Boolean, DomainError>) probesRes).value();
+
+        Optional<DiagnosticCategory> category = Optional.empty();
+        String rawCat = query.get("category");
+        if (rawCat != null && !rawCat.isBlank()) {
+            Optional<DiagnosticCategory> parsedCat = DiagnosticCategory.fromLabel(rawCat);
+            if (parsedCat.isEmpty()) {
+                return errorResponse(
+                    400,
+                    DomainError.of("INVALID_REQUEST", "Unknown diagnostic category '" + rawCat + "'"),
+                    ""
+                );
+            }
+            category = parsedCat;
+        }
+
+        String rawTarget = query.get("target");
+        Optional<String> target = (rawTarget == null || rawTarget.isBlank())
+            ? Optional.empty()
+            : Optional.of(rawTarget.trim());
+
+        Result<Integer, DomainError> limitRes =
+            parseOptionalQueryNonNegativeInt(query, "limit", DiagnosticQuery.DEFAULT_LIMIT);
+        if (limitRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        int limit = ((Result.Ok<Integer, DomainError>) limitRes).value();
+
+        String cliCommand = commandsOnly
+            ? cli.diagCommands(includeProbes, target, limit)
+            : cli.diagLogs(category.map(DiagnosticCategory::label), target, limit);
+
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<DiagnosticShell, DomainError> shellRes = runtime.diagnosticShell();
+        if (shellRes instanceof Result.Err<DiagnosticShell, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        DiagnosticQuery diagQuery = new DiagnosticQuery(
+            Optional.empty(), category, target, commandsOnly, includeProbes, limit, false
+        );
+        Result<List<DiagnosticEvent>, DomainError> eventsRes =
+            ((Result.Ok<DiagnosticShell, DomainError>) shellRes).value().query(project, diagQuery);
+        if (eventsRes instanceof Result.Err<List<DiagnosticEvent>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<DiagnosticEvent> events = ((Result.Ok<List<DiagnosticEvent>, DomainError>) eventsRes).value();
+
+        List<JsonValue> items = new ArrayList<>(events.size());
+        for (DiagnosticEvent ev : events) {
+            items.add(DomainJson.diagnosticEventForApi(ev));
+        }
+        ShellDialect defaultShell = ShellDialect.forOsName(System.getProperty("os.name", ""));
+        Map<String, JsonValue> data = new LinkedHashMap<>();
+        data.put("events", Json.arr(items));
+        data.put("count", Json.num(events.size()));
+        data.put("defaultShell", Json.str(defaultShell.label()));
+        return okEnvelope(Json.obj(data), cliCommand);
     }
 
     private void handleGatewayLogsStream(ApiRequest request, SseSink sink) {
