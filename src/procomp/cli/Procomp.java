@@ -2,12 +2,20 @@ package procomp.cli;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.diagnostics.DiagnosticCategory;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.project.Project;
+import procomp.platform.HostEnvironment;
+import procomp.platform.SystemClock;
+import procomp.shell.DiagnosticSession;
 import procomp.shell.LogsShell.LogsRequest;
+import procomp.shell.ports.Clock;
 
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -21,13 +29,14 @@ public final class Procomp {
     private Procomp() {}
 
     private sealed interface CliCommand permits
-        CliCommand.Routing, CliCommand.ProcessCommand, CliCommand.Build, CliCommand.Gateway, CliCommand.Status, CliCommand.Logs, CliCommand.Ui {
+        CliCommand.Routing, CliCommand.ProcessCommand, CliCommand.Build, CliCommand.Gateway, CliCommand.Status, CliCommand.Logs, CliCommand.Diag, CliCommand.Ui {
         record Routing(RoutingCli.Action action) implements CliCommand {}
         record ProcessCommand(ProcessCli.Action action) implements CliCommand {}
         record Build(BuildCli.Action action) implements CliCommand {}
         record Gateway(GatewayCli.Action action) implements CliCommand {}
         record Status(StatusCli.Action action) implements CliCommand {}
         record Logs(LogsRequest request) implements CliCommand {}
+        record Diag(DiagCli.Action action) implements CliCommand {}
         record Ui(UiCli.Options options) implements CliCommand {}
     }
 
@@ -64,21 +73,82 @@ public final class Procomp {
         }
         CliCommand cliCommand = ((Result.Ok<CliCommand, String>) commandRes).value();
 
-        CliRuntime effectiveRuntime = parsed.verbose() ? runtime.withVerbose() : runtime;
+        CliRuntime verboseRuntime = parsed.verbose() ? runtime.withVerbose() : runtime;
 
         if (cliCommand instanceof CliCommand.Ui(UiCli.Options options)) {
-            return UiCli.execute(options, parsed.configOverride(), effectiveRuntime);
+            return UiCli.execute(options, parsed.configOverride(), verboseRuntime);
+        }
+
+        boolean recordSession = !(cliCommand instanceof CliCommand.Diag);
+        Clock sessionClock = verboseRuntime.runtime().clock().orElseGet(SystemClock::new);
+        String runId = DiagnosticSession.newRunId();
+        String invocation = "procomp " + String.join(" ", args);
+        Instant sessionStartedAt = sessionClock.now();
+        DiagnosticSession session = new DiagnosticSession(
+            runId,
+            verboseRuntime.runtime().diagnosticStore(),
+            sessionClock,
+            verboseRuntime.runtime().observer()
+        );
+        CliRuntime effectiveRuntime = recordSession
+            ? verboseRuntime.withDiagnosticSession(session)
+            : verboseRuntime;
+
+        if (recordSession) {
+            session.emit(new DiagnosticEvent.SessionStarted(
+                sessionStartedAt,
+                runId,
+                DiagnosticCategory.SESSION,
+                Optional.empty(),
+                "cli",
+                invocation,
+                HostEnvironment.osName(),
+                HostEnvironment.osArch(),
+                HostEnvironment.javaVersion()
+            ));
         }
 
         Result<Project, DomainError> projRes = effectiveRuntime.projectLoader()
             .flatMap(loader -> loader.load(parsed.configOverride()));
         if (projRes instanceof Result.Err<Project, DomainError>(DomainError error)) {
             effectiveRuntime.err().println("Error: " + error.format());
+            if (recordSession) {
+                Instant finishedAt = sessionClock.now();
+                session.emit(new DiagnosticEvent.SessionFinished(
+                    finishedAt,
+                    runId,
+                    DiagnosticCategory.SESSION,
+                    Optional.empty(),
+                    "cli",
+                    invocation,
+                    1,
+                    Math.max(0L, Duration.between(sessionStartedAt, finishedAt).toMillis()),
+                    Optional.of(error.format())
+                ));
+            }
             return 1;
         }
         Project project = ((Result.Ok<Project, DomainError>) projRes).value();
+        if (recordSession) {
+            session.bindProject(project.name());
+        }
 
-        return executeCommand(cliCommand, project, effectiveRuntime);
+        int exitCode = executeCommand(cliCommand, project, effectiveRuntime);
+        if (recordSession) {
+            Instant finishedAt = sessionClock.now();
+            session.emit(new DiagnosticEvent.SessionFinished(
+                finishedAt,
+                runId,
+                DiagnosticCategory.SESSION,
+                Optional.empty(),
+                "cli",
+                invocation,
+                exitCode,
+                Math.max(0L, Duration.between(sessionStartedAt, finishedAt).toMillis()),
+                Optional.empty()
+            ));
+        }
+        return exitCode;
     }
 
     private static Result<CliCommand, String> parseCommand(String command, List<String> subArgs) {
@@ -89,6 +159,7 @@ public final class Procomp {
             case "gateway" -> GatewayCli.parse(subArgs).map(CliCommand.Gateway::new);
             case "status" -> StatusCli.parse(subArgs).map(CliCommand.Status::new);
             case "logs" -> LogsCli.parse(subArgs).map(CliCommand.Logs::new);
+            case "diag" -> DiagCli.parse(subArgs).map(CliCommand.Diag::new);
             case "ui" -> UiCli.parse(subArgs).map(CliCommand.Ui::new);
             default -> Result.err("Unknown command '" + command + "'. Run 'procomp --help' for usage.");
         };
@@ -102,6 +173,7 @@ public final class Procomp {
             case CliCommand.Gateway(GatewayCli.Action action) -> GatewayCli.execute(action, project, runtime);
             case CliCommand.Status(StatusCli.Action action) -> StatusCli.execute(action, project, runtime);
             case CliCommand.Logs(LogsRequest request) -> LogsCli.execute(request, project, runtime);
+            case CliCommand.Diag(DiagCli.Action action) -> DiagCli.execute(action, project, runtime);
             case CliCommand.Ui _ -> throw new IllegalStateException("Ui command must be dispatched via UiCli.execute");
         };
     }
@@ -163,7 +235,7 @@ public final class Procomp {
 
             Global options:
               -h, --help          Show this help message
-              -v, --verbose       Emit detailed elapsed-time diagnostics to stderr (never prints secrets)
+              -v, --verbose       Emit ISO-8601 diagnostics and shell-translated commands to stderr (masks secrets)
                   --config <path> Use explicit procomp.json path (overrides PROCOMP_CONFIG and walk-up)
 
             Commands:
@@ -173,6 +245,7 @@ public final class Procomp {
               status [--json]                     Show estate Routing Table, Process ownership, Health, Build, and Gateway
               inspect <service>                   Deep read-only Inspection of a Service's local Process & Build Run (--json)
               logs <service>                      Read raw stdout/stderr logs (-n|--lines <n>, -f|--follow, --err, --path, --build)
+              diag <logs|commands|export>         Inspect persisted Diagnostic Log, OS Command Records, or export anonymized bundle
               route [service... <local|remote>]   Show or update the Project's Routing Table (--json)
               profile <list|use <name>>           List or apply named routing Profiles (--json on list)
               gateway <start|stop|status|reconcile|logs>

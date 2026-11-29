@@ -35,5 +35,14 @@ public interface PortScanner {
         return Result.ok(Collections.unmodifiableMap(found));
     }
 
+    /**
+     * Batch-discovers listeners for all requested ports in a single OS snapshot where supported,
+     * optionally emitting OS probe Command Records to {@code observer}.
+     */
+    default Result<Map<Integer, PortBinding>, DomainError> findListeners(Set<Integer> ports, ProgressObserver observer) {
+        Objects.requireNonNull(observer, "observer must not be null");
+        return findListeners(ports);
+    }
+
     boolean isTcpListening(int port, Duration timeout);
 }

@@ -3,6 +3,8 @@ package procomp.shell;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.diagnostics.CommandKind;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.process.DiscoveryEngine;
 import procomp.core.process.DiscoveryInput;
 import procomp.core.process.DiscoveryResult;
@@ -103,7 +105,7 @@ final class ProcessLifecycle {
     }
 
     Result<Map<Integer, PortBinding>, DomainError> snapshotPorts(Set<Integer> ports) {
-        return portScanner.findListeners(ports);
+        return portScanner.findListeners(ports, observer);
     }
 
     Result<DiscoveryContext, DomainError> discoverService(String projectName, ServiceDefinition service) {
@@ -583,23 +585,48 @@ final class ProcessLifecycle {
         Optional<Instant> artifactTimestamp
     ) {
         String label = keyLabel(key);
-        observer.diagnostic(
-            DiagnosticCategory.PROCESS,
-            label + ": spawning argv=" + spawnRequest.command()
-                + " cwd=" + spawnRequest.workingDir()
-                + " envOverrides=" + spawnRequest.envOverrides().size()
-                + " stdout=" + spawnRequest.stdoutLog()
-                + " stderr=" + spawnRequest.stderrLog()
-        );
+        procomp.core.diagnostics.DiagnosticCategory diagCategory = key instanceof ProcessKey.Gateway
+            ? procomp.core.diagnostics.DiagnosticCategory.GATEWAY
+            : procomp.core.diagnostics.DiagnosticCategory.PROCESS;
+        Instant spawnStart = clock.now();
         Result<SpawnedProcess, DomainError> spawnRes = processRunner.spawnDetached(spawnRequest);
+        long spawnMs = Math.max(0L, Duration.between(spawnStart, clock.now()).toMillis());
         if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
+            observer.emit(new DiagnosticEvent.CommandExecuted(
+                clock.now(),
+                observer.runId(),
+                diagCategory,
+                Optional.of(label),
+                CommandKind.WORKLOAD,
+                Optional.of(spawnRequest.workingDir().toString()),
+                spawnRequest.command(),
+                spawnRequest.envDisplay(),
+                Optional.of(spawnRequest.stdoutLog().toString()),
+                Optional.of(spawnRequest.stderrLog().toString()),
+                Optional.empty(),
+                Optional.empty(),
+                spawnMs,
+                Optional.of(err.message())
+            ));
             return Result.err(err);
         }
         SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
-        observer.diagnostic(
-            DiagnosticCategory.PROCESS,
-            label + ": spawned PID " + spawned.pid()
-        );
+        observer.emit(new DiagnosticEvent.CommandExecuted(
+            clock.now(),
+            observer.runId(),
+            diagCategory,
+            Optional.of(label),
+            CommandKind.WORKLOAD,
+            Optional.of(spawnRequest.workingDir().toString()),
+            spawnRequest.command(),
+            spawnRequest.envDisplay(),
+            Optional.of(spawnRequest.stdoutLog().toString()),
+            Optional.of(spawnRequest.stderrLog().toString()),
+            Optional.of(spawned.pid()),
+            Optional.empty(),
+            spawnMs,
+            Optional.empty()
+        ));
         ManagedProcessRecord record = new ManagedProcessRecord(
             spawned.pid(),
             spawned.startedAt(),
@@ -729,17 +756,31 @@ final class ProcessLifecycle {
             long elapsedMs = Math.max(0L, Duration.between(checkStart, clock.now()).toMillis());
             return switch (httpRes) {
                 case Result.Ok<HttpResponseData, DomainError>(HttpResponseData resp) -> {
-                    observer.diagnostic(
-                        DiagnosticCategory.DISCOVERY,
-                        target.name() + ": GET " + uri + " -> HTTP " + resp.statusCode() + " (" + elapsedMs + "ms)"
-                    );
+                    observer.emit(new DiagnosticEvent.HttpExchange(
+                        clock.now(),
+                        observer.runId(),
+                        procomp.core.diagnostics.DiagnosticCategory.DISCOVERY,
+                        Optional.of(target.name()),
+                        "GET",
+                        uri.toString(),
+                        Optional.of(resp.statusCode()),
+                        elapsedMs,
+                        Optional.empty()
+                    ));
                     yield new HealthCheck.HttpResult(resp.statusCode(), "");
                 }
                 case Result.Err<HttpResponseData, DomainError>(DomainError err) -> {
-                    observer.diagnostic(
-                        DiagnosticCategory.DISCOVERY,
-                        target.name() + ": GET " + uri + " -> FAILED (" + err.message() + ", " + elapsedMs + "ms)"
-                    );
+                    observer.emit(new DiagnosticEvent.HttpExchange(
+                        clock.now(),
+                        observer.runId(),
+                        procomp.core.diagnostics.DiagnosticCategory.DISCOVERY,
+                        Optional.of(target.name()),
+                        "GET",
+                        uri.toString(),
+                        Optional.empty(),
+                        elapsedMs,
+                        Optional.of(err.message())
+                    ));
                     yield new HealthCheck.HttpFailure(err.message());
                 }
             };

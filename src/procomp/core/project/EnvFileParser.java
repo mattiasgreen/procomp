@@ -3,8 +3,12 @@ package procomp.core.project;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Pure parser for .env files and strict ${env:VAR} host-environment references.
@@ -102,6 +106,31 @@ final class EnvFileParser {
             idx = end + 1;
         }
         return Result.ok(sb.toString());
+    }
+
+    static List<String> extractHostEnvRefNames(String raw) {
+        if (!raw.contains("${env:")) {
+            return List.of();
+        }
+        Set<String> names = new LinkedHashSet<>();
+        int idx = 0;
+        while (idx < raw.length()) {
+            int start = raw.indexOf("${env:", idx);
+            if (start < 0) {
+                break;
+            }
+            int nameStart = start + "${env:".length();
+            int end = raw.indexOf('}', nameStart);
+            if (end < 0) {
+                break;
+            }
+            String varName = raw.substring(nameStart, end);
+            if (!varName.isBlank()) {
+                names.add(varName);
+            }
+            idx = end + 1;
+        }
+        return new ArrayList<>(names);
     }
 
     private static Result<String, DomainError> parseValue(String raw, String sourceLabel, int lineNum) {

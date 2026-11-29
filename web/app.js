@@ -15,6 +15,8 @@ import {
   useProfile,
 } from './api.js';
 
+import { initDiagnosticsDrawer } from './diagnostics.js';
+
 const POLL_INTERVAL_MS = 2500;
 const MAX_LOG_LINES = 5000;
 const MAX_CLI_HISTORY = 500;
@@ -1531,8 +1533,15 @@ function init() {
     startActiveLogStream();
   });
 
+  const diagnosticsDrawer = initDiagnosticsDrawer({ copyTextToClipboard });
   dom.btnCopyCli.addEventListener('click', copyCliCommand);
-  dom.btnCliHistory.addEventListener('click', () => setCliHistoryOpen(!state.cliHistoryOpen));
+  dom.btnCliHistory.addEventListener('click', () => {
+    const next = !state.cliHistoryOpen;
+    setCliHistoryOpen(next);
+    if (next) {
+      diagnosticsDrawer.onOpen();
+    }
+  });
   dom.btnCloseCliHistory.addEventListener('click', () => setCliHistoryOpen(false));
   dom.btnCopyCliHistory.addEventListener('click', copyCliHistory);
   dom.btnClearCliHistory.addEventListener('click', clearCliHistory);

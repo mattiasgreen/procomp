@@ -8,6 +8,8 @@ import procomp.core.build.ObservedBuildRun;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.diagnostics.CommandKind;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.project.Project;
 import procomp.core.project.ServiceBuildConfig;
 import procomp.core.project.ServiceDefinition;
@@ -257,14 +259,33 @@ public final class BuildShell {
             config.command(),
             config.workingDir(),
             config.env().asMap(),
+            config.env().displayValues(),
             stdoutLog,
             stderrLog
         );
 
         observer.onEvent(new ProgressEvent.StatusMessage(service.name(), "Building " + service.name() + " (" + config.builder() + ")..."));
+        Instant spawnStart = clock.now();
         Result<RunningProcess, DomainError> spawnRes = processRunner.spawnAttached(spawnReq);
-        if (spawnRes.isErr()) {
-            return spawnRes.castError();
+        if (spawnRes instanceof Result.Err<RunningProcess, DomainError>(DomainError err)) {
+            long elapsedMs = Math.max(0L, Duration.between(spawnStart, clock.now()).toMillis());
+            observer.emit(new DiagnosticEvent.CommandExecuted(
+                clock.now(),
+                observer.runId(),
+                procomp.core.diagnostics.DiagnosticCategory.BUILD,
+                Optional.of(service.name()),
+                CommandKind.WORKLOAD,
+                Optional.of(config.workingDir().toString()),
+                config.command(),
+                config.env().displayValues(),
+                Optional.of(stdoutLog.toString()),
+                Optional.of(stderrLog.toString()),
+                Optional.empty(),
+                Optional.empty(),
+                elapsedMs,
+                Optional.of(err.message())
+            ));
+            return Result.err(err);
         }
         RunningProcess running = ((Result.Ok<RunningProcess, DomainError>) spawnRes).value();
 
@@ -283,6 +304,31 @@ public final class BuildShell {
 
         ExitOutcome exitOutcome = running.awaitExit(request.timeout());
         Instant finishedAt = clock.now();
+        long buildElapsedMs = Math.max(0L, Duration.between(runningRecord.startedAt(), finishedAt).toMillis());
+        Optional<Integer> exitCodeOpt = exitOutcome instanceof ExitOutcome.Exited(int code)
+            ? Optional.of(code)
+            : Optional.empty();
+        Optional<String> buildErrorOpt = switch (exitOutcome) {
+            case ExitOutcome.Exited(int code) -> code == 0 ? Optional.empty() : Optional.of("exit code " + code);
+            case ExitOutcome.TimedOut _ -> Optional.of("timed out");
+            case ExitOutcome.Interrupted _ -> Optional.of("interrupted");
+        };
+        observer.emit(new DiagnosticEvent.CommandExecuted(
+            finishedAt,
+            observer.runId(),
+            procomp.core.diagnostics.DiagnosticCategory.BUILD,
+            Optional.of(service.name()),
+            CommandKind.WORKLOAD,
+            Optional.of(config.workingDir().toString()),
+            config.command(),
+            config.env().displayValues(),
+            Optional.of(stdoutLog.toString()),
+            Optional.of(stderrLog.toString()),
+            Optional.of(running.pid()),
+            exitCodeOpt,
+            buildElapsedMs,
+            buildErrorOpt
+        ));
         return switch (exitOutcome) {
             case ExitOutcome.Exited(int code) -> {
                 if (code == 0) {
