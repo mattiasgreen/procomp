@@ -5,7 +5,6 @@ import procomp.core.build.BuildDisplayState;
 import procomp.core.build.BuildRunRecord;
 import procomp.core.build.BuildStatus;
 import procomp.core.build.ObservedBuildRun;
-import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.project.Project;
 import procomp.core.project.ProjectResolver;

@@ -20,7 +20,6 @@ import procomp.shell.ProcessLifecycle.LaunchPlan;
 import procomp.shell.ProcessLifecycle.RestartBatchResult;
 import procomp.shell.ProcessLifecycle.StartBatchResult;
 import procomp.shell.ProcessLifecycle.StartTargetSpec;
-import procomp.shell.ProcessLifecycle.TargetBatchFailure;
 import procomp.shell.ProcessLifecycle.TargetRestartOutcome;
 import procomp.shell.ProcessLifecycle.TargetStartOutcome;
 import procomp.shell.ProcessLifecycle.TargetStopOutcome;
