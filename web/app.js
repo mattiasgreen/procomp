@@ -1,7 +1,9 @@
 import {
   ApiError,
   buildService,
+  buildServices,
   cancelBuild,
+  cancelBuilds,
   deleteProfile,
   fetchGatewayLogs,
   fetchGitBranches,
@@ -31,7 +33,7 @@ import {
 
 import { initDiagnosticsDrawer } from './diagnostics.js';
 
-const POLL_INTERVAL_MS = 2500;
+const DEFAULT_POLL_INTERVAL_MS = 5000;
 const INITIAL_LOG_LINES = 200;
 const OLDER_LOG_PAGE_LINES = 200;
 const MAX_LOG_LINES = 5000;
@@ -40,17 +42,23 @@ const AUTOSCROLL_REENGAGE_THRESHOLD_PX = 8;
 const LOAD_OLDER_TOP_THRESHOLD_PX = 48;
 const MAX_CLI_HISTORY = 500;
 const STORAGE_KEY_AUTO_RECONCILE = 'procomp.gatewayAutoReconcile';
+const STORAGE_KEY_AUTO_REFRESH = 'procomp.autoRefresh';
+const STORAGE_KEY_REFRESH_INTERVAL = 'procomp.refreshIntervalMs';
 
 const state = {
   estate: null,
   profiles: [],
   configPath: '',
   gatewayAutoReconcile: true,
+  autoRefresh: true,
+  refreshIntervalMs: DEFAULT_POLL_INTERVAL_MS,
   view: 'services',
   servicesFilter: {
     query: '',
     localOnly: false,
   },
+  selectedServices: new Set(),
+  pendingCells: new Map(),
   pollTimer: null,
   statusInFlightCount: 0,
   statusSeq: 0,
@@ -125,7 +133,10 @@ const dom = {
   pollIndicator: document.getElementById('poll-indicator'),
   pollLabel: document.getElementById('poll-label'),
   lastUpdated: document.getElementById('last-updated'),
+  chkAutoRefresh: document.getElementById('chk-auto-refresh'),
+  selectRefreshInterval: document.getElementById('select-refresh-interval'),
   btnRefresh: document.getElementById('btn-refresh'),
+  refreshSpinner: document.getElementById('refresh-spinner'),
 
   viewServices: document.getElementById('view-services'),
   viewLogs: document.getElementById('view-logs'),
@@ -169,16 +180,32 @@ const dom = {
 
   profileList: document.getElementById('profile-list'),
   btnSaveProfile: document.getElementById('btn-save-profile'),
+  bulkScopeBadge: document.getElementById('bulk-scope-badge'),
+  btnBulkRouteLocal: document.getElementById('btn-bulk-route-local'),
+  btnBulkRouteRemote: document.getElementById('btn-bulk-route-remote'),
   btnGitFetchLocal: document.getElementById('btn-git-fetch-local'),
   btnGitPullLocal: document.getElementById('btn-git-pull-local'),
+  btnBuildScope: document.getElementById('btn-build-scope'),
+  btnCancelBuilds: document.getElementById('btn-cancel-builds'),
   btnStartLocal: document.getElementById('btn-start-local'),
   btnRestartManaged: document.getElementById('btn-restart-managed'),
   btnStopManaged: document.getElementById('btn-stop-managed'),
+  btnClearSelection: document.getElementById('btn-clear-selection'),
 
   servicesSummary: document.getElementById('services-summary'),
   servicesFilterInput: document.getElementById('services-filter-input'),
   btnServicesLocalOnly: document.getElementById('btn-services-local-only'),
+  chkSelectAllServices: document.getElementById('chk-select-all-services'),
   servicesTbody: document.getElementById('services-tbody'),
+
+  bulkConfirmDialog: document.getElementById('bulk-confirm-dialog'),
+  bulkConfirmBadge: document.getElementById('bulk-confirm-badge'),
+  bulkConfirmTitle: document.getElementById('bulk-confirm-title'),
+  bulkConfirmSummary: document.getElementById('bulk-confirm-summary'),
+  bulkConfirmTargets: document.getElementById('bulk-confirm-targets'),
+  bulkConfirmCli: document.getElementById('bulk-confirm-cli'),
+  btnBulkConfirmCancel: document.getElementById('btn-bulk-confirm-cancel'),
+  btnBulkConfirmOk: document.getElementById('btn-bulk-confirm-ok'),
 
   detailDrawer: document.getElementById('detail-drawer'),
   drawerTargetLabel: document.getElementById('drawer-target-label'),
@@ -883,19 +910,28 @@ function renderServices() {
   if (services.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services defined in this Project.');
-    td.colSpan = 12;
+    td.colSpan = 11;
     tr.append(td);
     dom.servicesTbody.append(tr);
+    renderBulkActionsBar();
     return;
   }
 
   if (filtered.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services match the current filter.');
-    td.colSpan = 10;
+    td.colSpan = 11;
     tr.append(td);
     dom.servicesTbody.append(tr);
+    renderBulkActionsBar();
     return;
+  }
+
+  const visibleNames = filtered.map((r) => r.service);
+  if (dom.chkSelectAllServices) {
+    const selectedVisibleCount = visibleNames.filter((n) => state.selectedServices.has(n)).length;
+    dom.chkSelectAllServices.checked = visibleNames.length > 0 && selectedVisibleCount === visibleNames.length;
+    dom.chkSelectAllServices.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleNames.length;
   }
 
   for (const row of filtered) {
@@ -907,6 +943,23 @@ function renderServices() {
       tr.classList.add('row-conflict');
     }
 
+    // SELECT checkbox
+    const tdSelect = el('td', 'col-select');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = state.selectedServices.has(row.service);
+    chk.setAttribute('aria-label', `Select service ${row.service}`);
+    chk.addEventListener('click', (event) => event.stopPropagation());
+    chk.addEventListener('change', () => {
+      if (chk.checked) {
+        state.selectedServices.add(row.service);
+      } else {
+        state.selectedServices.delete(row.service);
+      }
+      renderServices();
+    });
+    tdSelect.append(chk);
+
     // SERVICE
     const tdName = el('td', 'service-name-cell', row.service);
 
@@ -916,7 +969,7 @@ function renderServices() {
     routeToggle.setAttribute('role', 'group');
     routeToggle.setAttribute('aria-label', `Route for ${row.service}`);
 
-    const routePending = state.pendingRoutes.has(row.service);
+    const routePending = state.pendingRoutes.has(row.service) || isCellPending(row.service, 'route');
     const btnLocal = el('button', `seg-btn route-local${row.route === 'LOCAL' ? ' active' : ''}`, 'LOCAL');
     btnLocal.type = 'button';
     btnLocal.disabled = routePending;
@@ -942,6 +995,9 @@ function renderServices() {
     });
 
     routeToggle.append(btnLocal, btnRemote);
+    if (routePending) {
+      routeToggle.append(el('span', 'cell-spinner'));
+    }
     tdRoute.append(routeToggle);
 
     // OWNER + provenance
@@ -954,11 +1010,20 @@ function renderServices() {
     // HEALTH (+ inline STALE tag) — clickable pill opens Process actions popover
     const tdHealth = el('td');
     const healthWrap = el('div', 'health-cell-wrap');
-    const healthBtn = el('button', `badge badge-clickable badge-pill-trigger ${healthBadgeClass(row.health)}`, row.health);
+    const healthSpinning =
+      isCellPending(row.service, 'health') ||
+      state.pendingStops.has(row.service) ||
+      isServiceStarting(row.service) ||
+      row.health === 'STOPPING';
+    const healthBtn = el('button', `badge badge-clickable badge-pill-trigger ${healthBadgeClass(row.health)}`);
     healthBtn.type = 'button';
     healthBtn.dataset.service = row.service;
     healthBtn.dataset.pill = 'health';
     healthBtn.setAttribute('aria-haspopup', 'menu');
+    if (healthSpinning) {
+      healthBtn.append(el('span', 'cell-spinner'));
+    }
+    healthBtn.append(document.createTextNode(row.health));
     const healthTip = [row.healthEndpoint, row.healthNote].filter(Boolean).join(' — ');
     healthBtn.title = healthTip
       ? `${healthTip} — Click for Process actions`
@@ -978,12 +1043,17 @@ function renderServices() {
     // BUILD — clickable pill opens Build actions popover (NO_BUILDER stays static)
     const tdBuild = el('td');
     const buildRunState = row.buildRun?.displayState || 'NO_BUILDER';
+    const buildSpinning = isCellPending(row.service, 'build') || buildRunState === 'RUNNING';
     if (buildRunState !== 'NO_BUILDER') {
-      const buildBtn = el('button', `badge badge-clickable badge-pill-trigger ${buildBadgeClass(buildRunState)}`, buildRunState);
+      const buildBtn = el('button', `badge badge-clickable badge-pill-trigger ${buildBadgeClass(buildRunState)}`);
       buildBtn.type = 'button';
       buildBtn.dataset.service = row.service;
       buildBtn.dataset.pill = 'build';
       buildBtn.setAttribute('aria-haspopup', 'menu');
+      if (buildSpinning) {
+        buildBtn.append(el('span', 'cell-spinner'));
+      }
+      buildBtn.append(document.createTextNode(buildRunState));
       buildBtn.title = row.buildRun?.reason
         ? `${row.buildRun.reason} — Click for Build actions`
         : `Click for Build actions (${row.service})`;
@@ -1003,12 +1073,17 @@ function renderServices() {
       tdGit.append(el('span', 'badge badge-neutral', 'NO_REPO'));
     } else {
       const gitLabel = git.compact || git.state || 'NO_REPO';
-      const gitBtn = el('button', `badge badge-clickable badge-pill-trigger ${gitBadgeClass(git)}`, gitLabel);
+      const gitSpinning = isCellPending(row.service, 'git') || git.latestRun?.status === 'RUNNING';
+      const gitBtn = el('button', `badge badge-clickable badge-pill-trigger ${gitBadgeClass(git)}`);
       gitBtn.type = 'button';
       gitBtn.dataset.service = row.service;
       gitBtn.dataset.repository = git.repository;
       gitBtn.dataset.pill = 'git';
       gitBtn.setAttribute('aria-haspopup', 'menu');
+      if (gitSpinning) {
+        gitBtn.append(el('span', 'cell-spinner'));
+      }
+      gitBtn.append(document.createTextNode(gitLabel));
       gitBtn.title = `Repository ${git.repository} — Click for Git actions`;
       gitBtn.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -1023,9 +1098,10 @@ function renderServices() {
     const tdUptime = el('td', 'mono', formatUptime(row.uptimeSeconds));
     const tdRss = el('td', 'mono', formatBytes(row.rssBytes));
 
-    tr.append(tdName, tdRoute, tdOwner, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss);
+    tr.append(tdSelect, tdName, tdRoute, tdOwner, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss);
     dom.servicesTbody.append(tr);
   }
+  renderBulkActionsBar();
 }
 
 const GATEWAY_RECONCILE_ACTIVITY = Object.freeze({
@@ -1169,18 +1245,16 @@ async function refreshStatus({ explicit = false } = {}) {
   }
   const reqSeq = ++state.statusSeq;
   state.statusInFlightCount += 1;
-  let activity = null;
+  if (dom.refreshSpinner) {
+    dom.refreshSpinner.hidden = false;
+  }
   if (explicit) {
     dom.btnRefresh.disabled = true;
-    activity = beginActivity({
-      title: 'Running Discovery',
-      target: state.estate?.project || 'project',
-      message: 'Running Discovery…',
-    });
   }
 
+  const scope = state.servicesFilter.localOnly ? 'local' : 'all';
   try {
-    const payload = await fetchStatus();
+    const payload = await fetchStatus({ scope });
     if (reqSeq !== state.statusSeq) {
       return;
     }
@@ -1247,7 +1321,9 @@ async function refreshStatus({ explicit = false } = {}) {
     }
 
     dom.lastUpdated.textContent = formatClockTime(new Date());
-    if (document.visibilityState === 'visible') {
+    if (!state.autoRefresh) {
+      updatePollIndicator('paused', 'Manual');
+    } else if (document.visibilityState === 'visible') {
       updatePollIndicator('live', 'Live');
     } else {
       updatePollIndicator('paused', 'Paused');
@@ -1259,8 +1335,10 @@ async function refreshStatus({ explicit = false } = {}) {
     updatePollIndicator('error', 'Error');
     showError(err, { fromPoll: !explicit });
   } finally {
-    activity?.finish();
     state.statusInFlightCount = Math.max(0, state.statusInFlightCount - 1);
+    if (dom.refreshSpinner && state.statusInFlightCount === 0) {
+      dom.refreshSpinner.hidden = true;
+    }
     if (explicit) {
       dom.btnRefresh.disabled = false;
     }
@@ -1269,16 +1347,20 @@ async function refreshStatus({ explicit = false } = {}) {
 
 function startPolling() {
   stopPolling();
+  if (!state.autoRefresh) {
+    updatePollIndicator('paused', 'Manual');
+    return;
+  }
   if (document.visibilityState !== 'visible') {
     updatePollIndicator('paused', 'Paused (tab hidden)');
     return;
   }
   updatePollIndicator('live', 'Live');
   state.pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && state.autoRefresh) {
       refreshStatus({ explicit: false });
     }
-  }, POLL_INTERVAL_MS);
+  }, state.refreshIntervalMs);
 }
 
 function stopPolling() {
@@ -1402,15 +1484,16 @@ function handleUseProfile(profileName, btn) {
   });
 }
 
-function handleStartServices(services = []) {
-  return runStreamingLifecycle('start', services, 'LOCAL', 'Starting…', streamStartServices);
+function handleStartServices(services = [], options = {}) {
+  const emptyLabel = options.all ? 'All' : 'LOCAL';
+  return runStreamingLifecycle('start', services, emptyLabel, 'Starting…', streamStartServices, options);
 }
 
-function handleRestartServices(services = []) {
-  return runStreamingLifecycle('restart', services, 'Managed', 'Restarting…', streamRestartServices);
+function handleRestartServices(services = [], options = {}) {
+  return runStreamingLifecycle('restart', services, 'Managed', 'Restarting…', streamRestartServices, options);
 }
 
-function runStreamingLifecycle(prefix, services, emptyLabel, initialMessage, streamFn) {
+function runStreamingLifecycle(prefix, services, emptyLabel, initialMessage, streamFn, options = {}) {
   const id = `${prefix}-${++state.startSeq}`;
   const label = services.length > 0 ? services.join(', ') : emptyLabel;
   const entry = {
@@ -1423,6 +1506,8 @@ function runStreamingLifecycle(prefix, services, emptyLabel, initialMessage, str
   };
 
   entry.stream = streamFn(services, {
+    all: Boolean(options.all),
+    profile: options.profile || null,
     timeoutSeconds: 30,
     onMeta(payload) {
       if (payload.cliCommand) {
@@ -3247,12 +3332,424 @@ function handleGlobalKeydown(event) {
   }
 }
 
+function isCellPending(serviceName, kind) {
+  const set = state.pendingCells.get(serviceName);
+  return Boolean(set && set.has(kind));
+}
+
+function markCellsPending(serviceNames, kind) {
+  for (const name of serviceNames) {
+    let set = state.pendingCells.get(name);
+    if (!set) {
+      set = new Set();
+      state.pendingCells.set(name, set);
+    }
+    set.add(kind);
+  }
+  if (state.estate) {
+    renderServices();
+  }
+}
+
+function clearCellsPending(serviceNames, kind) {
+  for (const name of serviceNames) {
+    const set = state.pendingCells.get(name);
+    if (set) {
+      set.delete(kind);
+      if (set.size === 0) {
+        state.pendingCells.delete(name);
+      }
+    }
+  }
+  if (state.estate) {
+    renderServices();
+  }
+}
+
+function loadAutoRefreshPreference() {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_AUTO_REFRESH);
+    if (raw === 'false') {
+      return false;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+function saveAutoRefreshPreference(enabled) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY_AUTO_REFRESH, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadRefreshIntervalPreference() {
+  try {
+    const raw = Number(window.localStorage.getItem(STORAGE_KEY_REFRESH_INTERVAL));
+    if ([2000, 5000, 10000, 30000].includes(raw)) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_POLL_INTERVAL_MS;
+}
+
+function saveRefreshIntervalPreference(ms) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY_REFRESH_INTERVAL, String(ms));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resolveBulkScope() {
+  const allRows = state.estate?.services || [];
+  const allNames = allRows.map((r) => r.service);
+  if (state.selectedServices.size > 0) {
+    const selected = allRows.filter((r) => state.selectedServices.has(r.service));
+    return {
+      mode: 'selected',
+      rows: selected,
+      services: selected.map((r) => r.service),
+      badge: `SELECTED (${selected.length})`,
+    };
+  }
+  if (state.servicesFilter.localOnly) {
+    const localRows = allRows.filter((r) => r.route === 'LOCAL');
+    return {
+      mode: 'local',
+      rows: localRows,
+      services: localRows.map((r) => r.service),
+      badge: `LOCAL (${localRows.length})`,
+    };
+  }
+  const localRows = allRows.filter((r) => r.route === 'LOCAL');
+  return {
+    mode: 'all',
+    rows: allRows,
+    services: allNames,
+    localRows,
+    badge: `ALL (${allRows.length})`,
+  };
+}
+
+function renderBulkActionsBar() {
+  if (!dom.bulkScopeBadge) {
+    return;
+  }
+  const scope = resolveBulkScope();
+  dom.bulkScopeBadge.textContent = scope.badge;
+
+  const isSelected = scope.mode === 'selected';
+  if (dom.btnBulkRouteLocal) {
+    dom.btnBulkRouteLocal.hidden = !isSelected;
+  }
+  if (dom.btnBulkRouteRemote) {
+    dom.btnBulkRouteRemote.hidden = !isSelected;
+  }
+  if (dom.btnClearSelection) {
+    dom.btnClearSelection.hidden = !isSelected;
+    dom.btnClearSelection.textContent = isSelected ? `Clear (${scope.services.length})` : 'Clear';
+  }
+
+  const labelSuffix =
+    scope.mode === 'selected' ? `Selected (${scope.services.length})` : scope.mode === 'local' ? 'LOCAL' : 'All';
+  dom.btnGitFetchLocal.textContent = `Fetch ${labelSuffix}`;
+  dom.btnGitPullLocal.textContent = `Pull ${labelSuffix}`;
+  if (dom.btnBuildScope) {
+    dom.btnBuildScope.textContent = `Build ${labelSuffix}`;
+  }
+  if (dom.btnCancelBuilds) {
+    const runningBuilds = (state.estate?.services || []).filter(
+      (r) => r.buildRun?.displayState === 'RUNNING',
+    ).length;
+    dom.btnCancelBuilds.hidden = runningBuilds === 0;
+    dom.btnCancelBuilds.textContent = runningBuilds > 0 ? `Cancel Builds (${runningBuilds})` : 'Cancel Builds';
+  }
+  dom.btnStartLocal.textContent = `Start ${labelSuffix}`;
+  dom.btnRestartManaged.textContent =
+    scope.mode === 'selected' ? `Restart Selected (${scope.services.length})` : 'Restart Managed';
+  dom.btnStopManaged.textContent =
+    scope.mode === 'selected' ? `Stop Selected (${scope.services.length})` : 'Stop Managed';
+}
+
+function confirmBulkAction({ badge = 'BULK ACTION', title = 'Confirm Bulk Action', summary = '', targets = [], cliCommand = '' }) {
+  if (!dom.bulkConfirmDialog || targets.length <= 1) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    dom.bulkConfirmBadge.textContent = badge;
+    dom.bulkConfirmTitle.textContent = title;
+    dom.bulkConfirmSummary.textContent = summary;
+    dom.bulkConfirmTargets.replaceChildren();
+    for (const t of targets) {
+      dom.bulkConfirmTargets.append(el('li', '', t));
+    }
+    dom.bulkConfirmCli.textContent = cliCommand;
+
+    const cleanup = (accepted) => {
+      dom.btnBulkConfirmOk.removeEventListener('click', onOk);
+      dom.btnBulkConfirmCancel.removeEventListener('click', onCancel);
+      dom.bulkConfirmDialog.removeEventListener('cancel', onCancel);
+      if (dom.bulkConfirmDialog.open) {
+        dom.bulkConfirmDialog.close();
+      }
+      resolve(accepted);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+
+    dom.btnBulkConfirmOk.addEventListener('click', onOk);
+    dom.btnBulkConfirmCancel.addEventListener('click', onCancel);
+    dom.bulkConfirmDialog.addEventListener('cancel', onCancel);
+    dom.bulkConfirmDialog.showModal();
+  });
+}
+
+async function handleBulkGitOp(op, button) {
+  const scope = resolveBulkScope();
+  const repoRows = scope.rows.filter((r) => Boolean(r.git));
+  const uniqueRepos = [...new Set(repoRows.map((r) => r.git.repository))];
+  const serviceTargets = repoRows.map((r) => r.service);
+  const allFlag = scope.mode === 'all';
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const cliPreview =
+    allFlag
+      ? `procomp git ${op} --all`
+      : explicitTargets.length > 0
+        ? `procomp git ${op} ${explicitTargets.join(' ')}`
+        : `procomp git ${op}`;
+
+  const ok = await confirmBulkAction({
+    badge: `GIT ${op.toUpperCase()}`,
+    title: `${op === 'fetch' ? 'Fetch' : 'Pull'} ${uniqueRepos.length} Repositories?`,
+    summary: `This will run git ${op} across ${uniqueRepos.length} Repositories:`,
+    targets: uniqueRepos,
+    cliCommand: cliPreview,
+  });
+  if (!ok) {
+    return;
+  }
+
+  markCellsPending(serviceTargets, 'git');
+  try {
+    const fn = op === 'fetch' ? gitFetch : gitPull;
+    await runAction([button], () => fn(explicitTargets, { all: allFlag, async: true }), {
+      activity: {
+        title: `${op === 'fetch' ? 'Fetching' : 'Pulling'} Repositories`,
+        target: scope.badge,
+        message: `Running git ${op} (${scope.badge})…`,
+      },
+    });
+  } finally {
+    clearCellsPending(serviceTargets, 'git');
+  }
+}
+
+async function handleBulkBuild(button) {
+  const scope = resolveBulkScope();
+  const buildable = scope.rows
+    .filter((r) => (r.buildRun?.displayState || 'NO_BUILDER') !== 'NO_BUILDER')
+    .map((r) => r.service);
+  const allFlag = scope.mode === 'all';
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const cliPreview =
+    allFlag
+      ? 'procomp build --all'
+      : explicitTargets.length > 0
+        ? `procomp build ${explicitTargets.join(' ')}`
+        : 'procomp build';
+
+  const ok = await confirmBulkAction({
+    badge: 'BUILD',
+    title: `Build ${buildable.length} Services?`,
+    summary: `This will start bounded-parallel Build Runs for ${buildable.length} Services:`,
+    targets: buildable,
+    cliCommand: cliPreview,
+  });
+  if (!ok) {
+    return;
+  }
+
+  markCellsPending(buildable, 'build');
+  try {
+    await runAction([button], () => buildServices(explicitTargets, { all: allFlag }), {
+      activity: {
+        title: 'Building Services',
+        target: scope.badge,
+        message: `Starting Build Runs (${scope.badge})…`,
+      },
+    });
+  } finally {
+    clearCellsPending(buildable, 'build');
+  }
+}
+
+async function handleBulkStart() {
+  const scope = resolveBulkScope();
+  const allFlag = scope.mode === 'all';
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const cliPreview =
+    allFlag
+      ? 'procomp start --all'
+      : explicitTargets.length > 0
+        ? `procomp start ${explicitTargets.join(' ')}`
+        : 'procomp start';
+
+  const ok = await confirmBulkAction({
+    badge: 'START',
+    title: `Start ${scope.services.length} Services?`,
+    summary: `This will start ${scope.services.length} Services in bounded startup waves:`,
+    targets: scope.services,
+    cliCommand: cliPreview,
+  });
+  if (!ok) {
+    return;
+  }
+
+  markCellsPending(scope.services, 'health');
+  try {
+    if (allFlag) {
+      await handleStartServices([], { all: true });
+    } else {
+      await handleStartServices(explicitTargets);
+    }
+  } finally {
+    clearCellsPending(scope.services, 'health');
+  }
+}
+
+async function handleBulkRestart() {
+  const scope = resolveBulkScope();
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const managedTargets =
+    explicitTargets.length > 0
+      ? explicitTargets
+      : (state.estate?.services || [])
+          .filter((r) => r.owner === 'MANAGED' && r.health !== 'STOPPED' && r.health !== 'CRASHED')
+          .map((r) => r.service);
+  const cliPreview =
+    explicitTargets.length > 0 ? `procomp restart ${explicitTargets.join(' ')}` : 'procomp restart';
+
+  const ok = await confirmBulkAction({
+    badge: 'RESTART',
+    title: `Restart ${managedTargets.length} Services?`,
+    summary: `This will restart ${managedTargets.length} Services:`,
+    targets: managedTargets,
+    cliCommand: cliPreview,
+  });
+  if (!ok) {
+    return;
+  }
+
+  markCellsPending(managedTargets, 'health');
+  try {
+    await handleRestartServices(explicitTargets);
+  } finally {
+    clearCellsPending(managedTargets, 'health');
+  }
+}
+
+async function handleBulkStop(button) {
+  const scope = resolveBulkScope();
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const managedTargets =
+    explicitTargets.length > 0
+      ? explicitTargets
+      : (state.estate?.services || []).filter((r) => r.owner === 'MANAGED').map((r) => r.service);
+  const cliPreview =
+    explicitTargets.length > 0 ? `procomp stop ${explicitTargets.join(' ')}` : 'procomp stop';
+
+  const ok = await confirmBulkAction({
+    badge: 'STOP',
+    title: `Stop ${managedTargets.length} Managed Services?`,
+    summary: `This will stop ${managedTargets.length} Managed Services in parallel (leaving Gateway running):`,
+    targets: managedTargets,
+    cliCommand: cliPreview,
+  });
+  if (!ok) {
+    return;
+  }
+
+  markCellsPending(managedTargets, 'health');
+  try {
+    await handleStopServices(explicitTargets, button);
+  } finally {
+    clearCellsPending(managedTargets, 'health');
+  }
+}
+
+async function handleBulkRoute(route, button) {
+  const services = [...state.selectedServices];
+  if (services.length === 0) {
+    return;
+  }
+  const ok = await confirmBulkAction({
+    badge: `ROUTE ${route}`,
+    title: `Set ${services.length} Services to ${route}?`,
+    summary: `This will update the Routing Table for ${services.length} Services:`,
+    targets: services,
+    cliCommand: `procomp route ${services.join(' ')} ${route.toLowerCase()}`,
+  });
+  if (!ok) {
+    return;
+  }
+  markCellsPending(services, 'route');
+  try {
+    await runAction([button], () => updateRoutes(services, route), {
+      activity: {
+        title: `Updating Routes (${route})`,
+        target: `${services.length} services`,
+        message: `Setting ${services.length} Services to ${route}…`,
+      },
+    });
+    if (state.gatewayAutoReconcile && state.estate?.gateway?.configured && state.estate.gateway.health === 'HEALTHY') {
+      await runAction([], () => reconcileGateway(), { activity: GATEWAY_RECONCILE_ACTIVITY });
+    }
+  } finally {
+    clearCellsPending(services, 'route');
+  }
+}
+
 function init() {
   dom.navTabServices.addEventListener('click', () => switchAppView('services'));
   dom.navTabLogs.addEventListener('click', () => switchAppView('logs'));
 
   dom.btnRefresh.addEventListener('click', () => refreshStatus({ explicit: true }));
   dom.btnDismissError.addEventListener('click', clearError);
+
+  state.autoRefresh = loadAutoRefreshPreference();
+  state.refreshIntervalMs = loadRefreshIntervalPreference();
+  if (dom.chkAutoRefresh) {
+    dom.chkAutoRefresh.checked = state.autoRefresh;
+    dom.chkAutoRefresh.addEventListener('change', () => {
+      state.autoRefresh = dom.chkAutoRefresh.checked;
+      saveAutoRefreshPreference(state.autoRefresh);
+      if (state.autoRefresh) {
+        startPolling();
+      } else {
+        stopPolling();
+        updatePollIndicator('paused', 'Manual');
+      }
+    });
+  }
+  if (dom.selectRefreshInterval) {
+    dom.selectRefreshInterval.value = String(state.refreshIntervalMs);
+    dom.selectRefreshInterval.addEventListener('change', () => {
+      const parsed = Number(dom.selectRefreshInterval.value);
+      if (Number.isFinite(parsed) && parsed >= 1000) {
+        state.refreshIntervalMs = parsed;
+        saveRefreshIntervalPreference(parsed);
+        if (state.autoRefresh) {
+          startPolling();
+        }
+      }
+    });
+  }
 
   state.gatewayAutoReconcile = loadAutoReconcilePreference();
   dom.chkGatewayAutoReconcile.checked = state.gatewayAutoReconcile;
@@ -3301,9 +3798,55 @@ function init() {
     handleInstallGitHooks([], dom.btnGitHooksInstallAll),
   );
 
-  dom.btnStartLocal.addEventListener('click', () => handleStartServices([]));
-  dom.btnRestartManaged.addEventListener('click', () => handleRestartServices([]));
-  dom.btnStopManaged.addEventListener('click', () => handleStopServices([], dom.btnStopManaged));
+  dom.btnStartLocal.addEventListener('click', () => handleBulkStart());
+  dom.btnRestartManaged.addEventListener('click', () => handleBulkRestart());
+  dom.btnStopManaged.addEventListener('click', () => handleBulkStop(dom.btnStopManaged));
+  if (dom.btnBuildScope) {
+    dom.btnBuildScope.addEventListener('click', () => handleBulkBuild(dom.btnBuildScope));
+  }
+  if (dom.btnCancelBuilds) {
+    dom.btnCancelBuilds.addEventListener('click', () =>
+      runAction([dom.btnCancelBuilds], () => cancelBuilds([], { all: false }), {
+        activity: {
+          title: 'Cancelling Builds',
+          target: 'RUNNING',
+          message: 'Cancelling active Build Runs…',
+        },
+      }),
+    );
+  }
+  if (dom.btnBulkRouteLocal) {
+    dom.btnBulkRouteLocal.addEventListener('click', () => handleBulkRoute('LOCAL', dom.btnBulkRouteLocal));
+  }
+  if (dom.btnBulkRouteRemote) {
+    dom.btnBulkRouteRemote.addEventListener('click', () => handleBulkRoute('REMOTE', dom.btnBulkRouteRemote));
+  }
+  if (dom.btnClearSelection) {
+    dom.btnClearSelection.addEventListener('click', () => {
+      state.selectedServices.clear();
+      renderServices();
+    });
+  }
+  if (dom.chkSelectAllServices) {
+    dom.chkSelectAllServices.addEventListener('change', () => {
+      const rows = (state.estate?.services || []).filter((r) => {
+        if (state.servicesFilter.localOnly && r.route !== 'LOCAL') {
+          return false;
+        }
+        return matchesFilter(r.service, state.servicesFilter.query);
+      });
+      if (dom.chkSelectAllServices.checked) {
+        for (const r of rows) {
+          state.selectedServices.add(r.service);
+        }
+      } else {
+        for (const r of rows) {
+          state.selectedServices.delete(r.service);
+        }
+      }
+      renderServices();
+    });
+  }
 
   dom.servicesFilterInput.addEventListener('input', () => {
     state.servicesFilter.query = dom.servicesFilterInput.value;
@@ -3313,6 +3856,7 @@ function init() {
   dom.btnServicesLocalOnly.addEventListener('click', () => {
     state.servicesFilter.localOnly = !state.servicesFilter.localOnly;
     renderServices();
+    refreshStatus({ explicit: false });
   });
 
   dom.btnDrawerClose.addEventListener('click', closeDrawer);
@@ -3361,24 +3905,8 @@ function init() {
     }
   });
 
-  dom.btnGitFetchLocal.addEventListener('click', () =>
-    runAction([dom.btnGitFetchLocal], () => gitFetch([]), {
-      activity: {
-        title: 'Fetching Repositories',
-        target: 'LOCAL',
-        message: 'Fetching LOCAL Repositories…',
-      },
-    }),
-  );
-  dom.btnGitPullLocal.addEventListener('click', () =>
-    runAction([dom.btnGitPullLocal], () => gitPull([]), {
-      activity: {
-        title: 'Pulling Repositories',
-        target: 'LOCAL',
-        message: 'Pulling LOCAL Repositories…',
-      },
-    }),
-  );
+  dom.btnGitFetchLocal.addEventListener('click', () => handleBulkGitOp('fetch', dom.btnGitFetchLocal));
+  dom.btnGitPullLocal.addEventListener('click', () => handleBulkGitOp('pull', dom.btnGitPullLocal));
 
   dom.gitSwitchFilter.addEventListener('input', () => {
     state.gitSwitch.filter = dom.gitSwitchFilter.value;

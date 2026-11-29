@@ -17,6 +17,8 @@ import procomp.core.routing.Route;
 import procomp.core.routing.RoutingTable;
 import procomp.shell.ProcessLifecycle.DiscoveryContext;
 import procomp.shell.ProcessLifecycle.LaunchPlan;
+import procomp.shell.ProcessLifecycle.RestartBatchResult;
+import procomp.shell.ProcessLifecycle.StartBatchResult;
 import procomp.shell.ProcessLifecycle.StartTargetSpec;
 import procomp.shell.ProcessLifecycle.TargetRestartOutcome;
 import procomp.shell.ProcessLifecycle.TargetStartOutcome;
@@ -211,20 +213,30 @@ public final class ProcessShell {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(request, "request must not be null");
 
+        Result<procomp.core.common.Unit, DomainError> valid = TargetScope.validateSelectors(
+            "start", request.serviceNames(), request.all(), request.profile(), false
+        );
+        if (valid.isErr()) {
+            return valid.castError();
+        }
+
         Result<RoutingTable, DomainError> routingRes = routingShell.showRoutes(project);
         if (routingRes instanceof Result.Err<RoutingTable, DomainError>(DomainError err)) {
             return Result.err(err);
         }
         RoutingTable routing = ((Result.Ok<RoutingTable, DomainError>) routingRes).value();
 
-        boolean explicitTargets = !request.serviceNames().isEmpty();
-        Result<List<ServiceDefinition>, DomainError> targetsRes = resolveStartTargets(project, routing, request.serviceNames());
+        boolean explicitTargets = !request.serviceNames().isEmpty() || request.all() || request.profile().isPresent();
+        Result<List<ServiceDefinition>, DomainError> targetsRes = resolveStartTargets(project, routing, request);
         if (targetsRes instanceof Result.Err<List<ServiceDefinition>, DomainError>(DomainError err)) {
             return Result.err(err);
         }
         List<ServiceDefinition> targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) targetsRes).value();
+        String scopeDesc = TargetScope.describeScope(
+            project, routing, request.serviceNames(), request.all(), request.profile(), targets.size(), "services"
+        );
         if (targets.isEmpty()) {
-            return Result.ok(new StartResult(explicitTargets, request.detach(), List.of()));
+            return Result.ok(new StartResult(explicitTargets, request.detach(), List.of(), List.of(), scopeDesc));
         }
 
         List<StartTargetSpec> specs = new ArrayList<>(targets.size());
@@ -242,14 +254,14 @@ public final class ProcessShell {
             ));
         }
 
-        Result<List<TargetStartOutcome>, DomainError> startRes =
-            lifecycle.startTargets(project.name(), specs, request.detach(), request.timeout());
-        if (startRes instanceof Result.Err<List<TargetStartOutcome>, DomainError>(DomainError err)) {
+        Result<StartBatchResult, DomainError> startRes =
+            lifecycle.startTargetsBatch(project.name(), specs, request.detach(), request.timeout(), request.jobs());
+        if (startRes instanceof Result.Err<StartBatchResult, DomainError>(DomainError err)) {
             return Result.err(err);
         }
-        List<TargetStartOutcome> rawOutcomes = ((Result.Ok<List<TargetStartOutcome>, DomainError>) startRes).value();
-        List<StartServiceOutcome> outcomes = new ArrayList<>(rawOutcomes.size());
-        for (TargetStartOutcome raw : rawOutcomes) {
+        StartBatchResult batch = ((Result.Ok<StartBatchResult, DomainError>) startRes).value();
+        List<StartServiceOutcome> outcomes = new ArrayList<>(batch.outcomes().size());
+        for (TargetStartOutcome raw : batch.outcomes()) {
             StartDisposition disp = switch (raw.disposition()) {
                 case SPAWNED -> StartDisposition.SPAWNED;
                 case REUSED_MANAGED -> StartDisposition.REUSED_MANAGED;
@@ -258,12 +270,18 @@ public final class ProcessShell {
             Route route = routing.routeOf(raw.id()).orElse(Route.REMOTE);
             outcomes.add(new StartServiceOutcome(raw.id(), disp, raw.discovery(), route));
         }
-        return Result.ok(new StartResult(explicitTargets, request.detach(), outcomes));
+        List<TargetFailure> failures = batch.failures().stream()
+            .map(f -> new TargetFailure(f.id(), f.error()))
+            .toList();
+        if (targets.size() == 1 && !failures.isEmpty() && outcomes.isEmpty()) {
+            return Result.err(failures.get(0).error());
+        }
+        return Result.ok(new StartResult(explicitTargets, request.detach(), outcomes, failures, scopeDesc));
     }
 
     /**
      * Restarts Managed Service Processes (with preflight conflict/stopping/launch-plan validation before stopping).
-     * Bare restart targets currently running Managed Services only; explicit restart starts Stopped/CRASHED services,
+     * Bare restart targets currently running Managed Services only; explicit/profile restart starts Stopped/CRASHED services,
      * spares Unmanaged services, and fails fast on Conflict or STOPPING services.
      * Never mutates the Routing Table or Gateway.
      */
@@ -271,15 +289,29 @@ public final class ProcessShell {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(request, "request must not be null");
 
+        Result<procomp.core.common.Unit, DomainError> valid = TargetScope.validateSelectors(
+            "restart", request.serviceNames(), request.all(), request.profile(), true
+        );
+        if (valid.isErr()) {
+            return valid.castError();
+        }
+
         Result<RoutingTable, DomainError> routingRes = routingShell.showRoutes(project);
         if (routingRes instanceof Result.Err<RoutingTable, DomainError>(DomainError err)) {
             return Result.err(err);
         }
         RoutingTable routing = ((Result.Ok<RoutingTable, DomainError>) routingRes).value();
 
-        boolean explicitTargets = !request.serviceNames().isEmpty();
+        boolean explicitTargets = !request.serviceNames().isEmpty() || request.profile().isPresent();
         List<ServiceDefinition> targets;
-        if (explicitTargets) {
+        if (request.profile().isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes =
+                TargetScope.resolveProfileServices(project, request.profile().get());
+            if (profRes.isErr()) {
+                return profRes.castError();
+            }
+            targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) profRes).value();
+        } else if (!request.serviceNames().isEmpty()) {
             Result<List<ServiceDefinition>, DomainError> targetsRes = resolveStopTargets(project, request.serviceNames());
             if (targetsRes instanceof Result.Err<List<ServiceDefinition>, DomainError>(DomainError err)) {
                 return Result.err(err);
@@ -293,8 +325,14 @@ public final class ProcessShell {
             targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) runningRes).value();
         }
 
+        String scopeDesc = request.profile().isPresent()
+            ? "Profile '" + request.profile().get() + "' (" + targets.size() + " services)"
+            : !request.serviceNames().isEmpty()
+                ? "Explicit selection (" + targets.size() + " services)"
+                : "Running Managed services (" + targets.size() + " services)";
+
         if (targets.isEmpty()) {
-            return Result.ok(new RestartResult(explicitTargets, request.detach(), List.of()));
+            return Result.ok(new RestartResult(explicitTargets, request.detach(), List.of(), List.of(), scopeDesc));
         }
 
         List<StartTargetSpec> specs = new ArrayList<>(targets.size());
@@ -312,19 +350,20 @@ public final class ProcessShell {
             ));
         }
 
-        Result<List<TargetRestartOutcome>, DomainError> restartRes = lifecycle.restartTargets(
+        Result<RestartBatchResult, DomainError> restartRes = lifecycle.restartTargetsBatch(
             project.name(),
             specs,
             request.detach(),
             request.timeout(),
-            request.gracefulTimeout()
+            request.gracefulTimeout(),
+            request.jobs()
         );
-        if (restartRes instanceof Result.Err<List<TargetRestartOutcome>, DomainError>(DomainError err)) {
+        if (restartRes instanceof Result.Err<RestartBatchResult, DomainError>(DomainError err)) {
             return Result.err(err);
         }
-        List<TargetRestartOutcome> rawOutcomes = ((Result.Ok<List<TargetRestartOutcome>, DomainError>) restartRes).value();
-        List<RestartServiceOutcome> outcomes = new ArrayList<>(rawOutcomes.size());
-        for (TargetRestartOutcome raw : rawOutcomes) {
+        RestartBatchResult batch = ((Result.Ok<RestartBatchResult, DomainError>) restartRes).value();
+        List<RestartServiceOutcome> outcomes = new ArrayList<>(batch.outcomes().size());
+        for (TargetRestartOutcome raw : batch.outcomes()) {
             RestartDisposition disp = switch (raw.disposition()) {
                 case RESTARTED -> RestartDisposition.RESTARTED;
                 case SPAWNED -> RestartDisposition.SPAWNED;
@@ -333,7 +372,13 @@ public final class ProcessShell {
             Route route = routing.routeOf(raw.id()).orElse(Route.REMOTE);
             outcomes.add(new RestartServiceOutcome(raw.id(), disp, raw.discovery(), route));
         }
-        return Result.ok(new RestartResult(explicitTargets, request.detach(), outcomes));
+        List<TargetFailure> failures = batch.failures().stream()
+            .map(f -> new TargetFailure(f.id(), f.error()))
+            .toList();
+        if (targets.size() == 1 && !failures.isEmpty() && outcomes.isEmpty()) {
+            return Result.err(failures.get(0).error());
+        }
+        return Result.ok(new RestartResult(explicitTargets, request.detach(), outcomes, failures, scopeDesc));
     }
 
     private Result<List<ServiceDefinition>, DomainError> resolveRunningManagedTargets(Project project) {
@@ -377,35 +422,105 @@ public final class ProcessShell {
             ));
         }
 
-        Result<List<ServiceDefinition>, DomainError> targetsRes = resolveStopTargets(project, request.serviceNames());
-        if (targetsRes instanceof Result.Err<List<ServiceDefinition>, DomainError>(DomainError err)) {
-            return Result.err(err);
+        Result<procomp.core.common.Unit, DomainError> valid = TargetScope.validateSelectors(
+            "stop", request.serviceNames(), request.all(), request.profile(), true
+        );
+        if (valid.isErr()) {
+            return valid.castError();
         }
-        List<ServiceDefinition> targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) targetsRes).value();
 
-        List<StopServiceOutcome> outcomes = new ArrayList<>(targets.size());
-        for (ServiceDefinition svc : targets) {
-            Result<TargetStopOutcome, DomainError> stopRes =
-                lifecycle.stopService(project.name(), svc, request.killConflict(), request.gracefulTimeout());
-            if (stopRes instanceof Result.Err<TargetStopOutcome, DomainError>(DomainError err)) {
+        List<ServiceDefinition> targets;
+        if (request.profile().isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes =
+                TargetScope.resolveProfileServices(project, request.profile().get());
+            if (profRes.isErr()) {
+                return profRes.castError();
+            }
+            targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) profRes).value();
+        } else {
+            Result<List<ServiceDefinition>, DomainError> targetsRes = resolveStopTargets(project, request.serviceNames());
+            if (targetsRes instanceof Result.Err<List<ServiceDefinition>, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
-            TargetStopOutcome outcome = ((Result.Ok<TargetStopOutcome, DomainError>) stopRes).value();
-            DiscoveryResult disc = outcome.discovery();
-            StopDisposition disp = switch (outcome.disposition()) {
-                case STOPPED_MANAGED -> StopDisposition.STOPPED_MANAGED;
-                case CLEANED_CRASHED -> StopDisposition.CLEANED_CRASHED;
-                case SPARED_UNMANAGED -> StopDisposition.SPARED_UNMANAGED;
-                case SPARED_CONFLICT -> StopDisposition.SPARED_CONFLICT;
-                case KILLED_CONFLICT -> StopDisposition.KILLED_CONFLICT;
-                case ALREADY_STOPPED -> StopDisposition.ALREADY_STOPPED;
-            };
-            outcomes.add(new StopServiceOutcome(
-                svc.name(),
-                disp,
-                disp == StopDisposition.ALREADY_STOPPED ? Optional.empty() : disc.pid(),
-                disp == StopDisposition.ALREADY_STOPPED ? Optional.empty() : disc.provenance()
-            ));
+            targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) targetsRes).value();
+        }
+
+        String scopeDesc = request.profile().isPresent()
+            ? "Profile '" + request.profile().get() + "' (" + targets.size() + " services)"
+            : !request.serviceNames().isEmpty()
+                ? "Explicit selection (" + targets.size() + " services)"
+                : request.all()
+                    ? "All Managed services + Gateway (" + targets.size() + " services)"
+                    : "All Managed services (" + targets.size() + " services)";
+
+        // Causal snapshot ordering: read Managed records first, then single batch port snapshot for unmanaged targets
+        Result<Map<String, Optional<ManagedProcessRecord>>, DomainError> managedRes =
+            readManagedServiceRecords(project);
+        if (managedRes.isErr()) {
+            return managedRes.castError();
+        }
+        Map<String, Optional<ManagedProcessRecord>> managedRecords =
+            ((Result.Ok<Map<String, Optional<ManagedProcessRecord>>, DomainError>) managedRes).value();
+
+        List<ServiceDefinition> unmanagedTargets = new ArrayList<>();
+        for (ServiceDefinition svc : targets) {
+            if (managedRecords.getOrDefault(svc.name(), Optional.empty()).isEmpty()) {
+                unmanagedTargets.add(svc);
+            }
+        }
+        Result<Map<Integer, PortBinding>, DomainError> portSnapRes = snapshotServicePorts(project, unmanagedTargets);
+        if (portSnapRes.isErr()) {
+            return portSnapRes.castError();
+        }
+        Map<Integer, PortBinding> portSnapshot =
+            ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
+
+        List<Result<StopServiceOutcome, TargetFailure>> rawStopResults;
+        try {
+            rawStopResults = ParallelBatch.run(targets, request.jobs(), svc -> {
+                Optional<ManagedProcessRecord> preRead = managedRecords.getOrDefault(svc.name(), Optional.empty());
+                Result<TargetStopOutcome, DomainError> stopRes = lifecycle.stopServiceWithSnapshot(
+                    project.name(),
+                    svc,
+                    preRead,
+                    portSnapshot,
+                    request.killConflict(),
+                    request.gracefulTimeout()
+                );
+                if (stopRes instanceof Result.Err<TargetStopOutcome, DomainError>(DomainError err)) {
+                    return Result.err(new TargetFailure(svc.name(), err));
+                }
+                TargetStopOutcome outcome = ((Result.Ok<TargetStopOutcome, DomainError>) stopRes).value();
+                DiscoveryResult disc = outcome.discovery();
+                StopDisposition disp = switch (outcome.disposition()) {
+                    case STOPPED_MANAGED -> StopDisposition.STOPPED_MANAGED;
+                    case CLEANED_CRASHED -> StopDisposition.CLEANED_CRASHED;
+                    case SPARED_UNMANAGED -> StopDisposition.SPARED_UNMANAGED;
+                    case SPARED_CONFLICT -> StopDisposition.SPARED_CONFLICT;
+                    case KILLED_CONFLICT -> StopDisposition.KILLED_CONFLICT;
+                    case ALREADY_STOPPED -> StopDisposition.ALREADY_STOPPED;
+                };
+                return Result.ok(new StopServiceOutcome(
+                    svc.name(),
+                    disp,
+                    disp == StopDisposition.ALREADY_STOPPED ? Optional.empty() : disc.pid(),
+                    disp == StopDisposition.ALREADY_STOPPED ? Optional.empty() : disc.provenance()
+                ));
+            });
+        } catch (ParallelBatch.BatchInterruptedException e) {
+            return Result.err(DomainError.of("INTERRUPTED", "Interrupted while stopping services"));
+        }
+
+        List<StopServiceOutcome> outcomes = new ArrayList<>();
+        List<TargetFailure> failures = new ArrayList<>();
+        for (Result<StopServiceOutcome, TargetFailure> item : rawStopResults) {
+            switch (item) {
+                case Result.Ok<StopServiceOutcome, TargetFailure>(StopServiceOutcome ok) -> outcomes.add(ok);
+                case Result.Err<StopServiceOutcome, TargetFailure>(TargetFailure fail) -> failures.add(fail);
+            }
+        }
+        if (targets.size() == 1 && !failures.isEmpty() && outcomes.isEmpty() && !request.all()) {
+            return Result.err(failures.get(0).error());
         }
 
         if (request.all()) {
@@ -425,7 +540,7 @@ public final class ProcessShell {
             Optional<Long> gwPid = gwOutcome == GatewayStopOutcome.NOT_RUNNING
                 ? Optional.empty()
                 : gwStop.discovery().pid();
-            return Result.ok(new StopResult(outcomes, gwOutcome, gwPid));
+            return Result.ok(new StopResult(outcomes, gwOutcome, gwPid, failures, scopeDesc));
         }
 
         Result<DiscoveryContext, DomainError> gwDiscRes =
@@ -435,24 +550,30 @@ public final class ProcessShell {
         }
         DiscoveryResult gwDisc = ((Result.Ok<DiscoveryContext, DomainError>) gwDiscRes).value().discovery();
         if (gwDisc.ownership() != Ownership.NONE && gwDisc.health() != HealthState.CRASHED) {
-            return Result.ok(new StopResult(outcomes, GatewayStopOutcome.LEFT_RUNNING, gwDisc.pid()));
+            return Result.ok(new StopResult(outcomes, GatewayStopOutcome.LEFT_RUNNING, gwDisc.pid(), failures, scopeDesc));
         }
-        return Result.ok(new StopResult(outcomes, GatewayStopOutcome.NOT_RUNNING, Optional.empty()));
+        return Result.ok(new StopResult(outcomes, GatewayStopOutcome.NOT_RUNNING, Optional.empty(), failures, scopeDesc));
     }
 
     private Result<List<ServiceDefinition>, DomainError> resolveStartTargets(
         Project project,
         RoutingTable routing,
-        List<String> requestedNames
+        StartRequest request
     ) {
-        if (requestedNames.isEmpty()) {
+        if (request.profile().isPresent()) {
+            return TargetScope.resolveProfileServices(project, request.profile().get());
+        }
+        if (request.all()) {
+            return Result.ok(List.copyOf(project.services().values()));
+        }
+        if (request.serviceNames().isEmpty()) {
             List<ServiceDefinition> local = new ArrayList<>();
             for (String svcName : routing.localServices()) {
                 project.service(svcName).ifPresent(local::add);
             }
             return Result.ok(local);
         }
-        return resolveExplicitTargets(project, requestedNames);
+        return resolveExplicitTargets(project, request.serviceNames());
     }
 
     private Result<List<ServiceDefinition>, DomainError> resolveStopTargets(Project project, List<String> requestedNames) {
@@ -538,14 +659,39 @@ public final class ProcessShell {
         );
     }
 
-    public record StartRequest(List<String> serviceNames, boolean detach, Duration timeout) {
+    public record TargetFailure(String service, DomainError error) {
+        public TargetFailure {
+            if (service == null || service.isBlank()) {
+                throw new IllegalArgumentException("service must be non-blank");
+            }
+            Objects.requireNonNull(error, "error must not be null");
+        }
+    }
+
+    public record StartRequest(
+        List<String> serviceNames,
+        boolean all,
+        Optional<String> profile,
+        boolean detach,
+        Duration timeout,
+        int jobs
+    ) {
         public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+        public static final int DEFAULT_JOBS = ProcessLifecycle.DEFAULT_START_CONCURRENCY;
+
+        public StartRequest(List<String> serviceNames, boolean detach, Duration timeout) {
+            this(serviceNames, false, Optional.empty(), detach, timeout, DEFAULT_JOBS);
+        }
 
         public StartRequest {
             serviceNames = serviceNames == null ? List.of() : List.copyOf(serviceNames);
+            Objects.requireNonNull(profile, "profile must not be null");
             Objects.requireNonNull(timeout, "timeout must not be null");
             if (timeout.isNegative()) {
                 throw new IllegalArgumentException("timeout must not be negative");
+            }
+            if (jobs < 1) {
+                throw new IllegalArgumentException("jobs must be >= 1: " + jobs);
             }
         }
     }
@@ -575,28 +721,54 @@ public final class ProcessShell {
     public record StartResult(
         boolean explicitTargets,
         boolean detached,
-        List<StartServiceOutcome> outcomes
+        List<StartServiceOutcome> outcomes,
+        List<TargetFailure> failures,
+        String scopeDescription
     ) {
+        public StartResult(boolean explicitTargets, boolean detached, List<StartServiceOutcome> outcomes) {
+            this(explicitTargets, detached, outcomes, List.of(), "");
+        }
+
         public StartResult {
             outcomes = List.copyOf(outcomes);
+            failures = List.copyOf(failures);
+            Objects.requireNonNull(scopeDescription, "scopeDescription must not be null");
+        }
+
+        public boolean hasFailures() {
+            return !failures.isEmpty();
         }
     }
 
     public record RestartRequest(
         List<String> serviceNames,
+        boolean all,
+        Optional<String> profile,
         boolean detach,
         Duration timeout,
-        Duration gracefulTimeout
+        Duration gracefulTimeout,
+        int jobs
     ) {
         public static final Duration DEFAULT_TIMEOUT = StartRequest.DEFAULT_TIMEOUT;
         public static final Duration DEFAULT_GRACEFUL_TIMEOUT = StopRequest.DEFAULT_GRACEFUL_TIMEOUT;
+        public static final int DEFAULT_JOBS = ProcessLifecycle.DEFAULT_START_CONCURRENCY;
 
         public RestartRequest(List<String> serviceNames, boolean detach, Duration timeout) {
-            this(serviceNames, detach, timeout, DEFAULT_GRACEFUL_TIMEOUT);
+            this(serviceNames, false, Optional.empty(), detach, timeout, DEFAULT_GRACEFUL_TIMEOUT, DEFAULT_JOBS);
+        }
+
+        public RestartRequest(
+            List<String> serviceNames,
+            boolean detach,
+            Duration timeout,
+            Duration gracefulTimeout
+        ) {
+            this(serviceNames, false, Optional.empty(), detach, timeout, gracefulTimeout, DEFAULT_JOBS);
         }
 
         public RestartRequest {
             serviceNames = serviceNames == null ? List.of() : List.copyOf(serviceNames);
+            Objects.requireNonNull(profile, "profile must not be null");
             Objects.requireNonNull(timeout, "timeout must not be null");
             Objects.requireNonNull(gracefulTimeout, "gracefulTimeout must not be null");
             if (timeout.isNegative()) {
@@ -604,6 +776,9 @@ public final class ProcessShell {
             }
             if (gracefulTimeout.isNegative()) {
                 throw new IllegalArgumentException("gracefulTimeout must not be negative");
+            }
+            if (jobs < 1) {
+                throw new IllegalArgumentException("jobs must be >= 1: " + jobs);
             }
         }
     }
@@ -633,26 +808,54 @@ public final class ProcessShell {
     public record RestartResult(
         boolean explicitTargets,
         boolean detached,
-        List<RestartServiceOutcome> outcomes
+        List<RestartServiceOutcome> outcomes,
+        List<TargetFailure> failures,
+        String scopeDescription
     ) {
+        public RestartResult(boolean explicitTargets, boolean detached, List<RestartServiceOutcome> outcomes) {
+            this(explicitTargets, detached, outcomes, List.of(), "");
+        }
+
         public RestartResult {
             outcomes = List.copyOf(outcomes);
+            failures = List.copyOf(failures);
+            Objects.requireNonNull(scopeDescription, "scopeDescription must not be null");
+        }
+
+        public boolean hasFailures() {
+            return !failures.isEmpty();
         }
     }
 
     public record StopRequest(
         List<String> serviceNames,
         boolean all,
+        Optional<String> profile,
         boolean killConflict,
-        Duration gracefulTimeout
+        Duration gracefulTimeout,
+        int jobs
     ) {
         public static final Duration DEFAULT_GRACEFUL_TIMEOUT = Duration.ofSeconds(10);
+        public static final int DEFAULT_JOBS = ProcessLifecycle.DEFAULT_STOP_CONCURRENCY;
+
+        public StopRequest(
+            List<String> serviceNames,
+            boolean all,
+            boolean killConflict,
+            Duration gracefulTimeout
+        ) {
+            this(serviceNames, all, Optional.empty(), killConflict, gracefulTimeout, DEFAULT_JOBS);
+        }
 
         public StopRequest {
             serviceNames = serviceNames == null ? List.of() : List.copyOf(serviceNames);
+            Objects.requireNonNull(profile, "profile must not be null");
             Objects.requireNonNull(gracefulTimeout, "gracefulTimeout must not be null");
             if (gracefulTimeout.isNegative()) {
                 throw new IllegalArgumentException("gracefulTimeout must not be negative");
+            }
+            if (jobs < 1) {
+                throw new IllegalArgumentException("jobs must be >= 1: " + jobs);
             }
         }
     }
@@ -693,12 +896,28 @@ public final class ProcessShell {
     public record StopResult(
         List<StopServiceOutcome> outcomes,
         GatewayStopOutcome gatewayOutcome,
-        Optional<Long> gatewayPid
+        Optional<Long> gatewayPid,
+        List<TargetFailure> failures,
+        String scopeDescription
     ) {
+        public StopResult(
+            List<StopServiceOutcome> outcomes,
+            GatewayStopOutcome gatewayOutcome,
+            Optional<Long> gatewayPid
+        ) {
+            this(outcomes, gatewayOutcome, gatewayPid, List.of(), "");
+        }
+
         public StopResult {
             outcomes = List.copyOf(outcomes);
             Objects.requireNonNull(gatewayOutcome, "gatewayOutcome must not be null");
             Objects.requireNonNull(gatewayPid, "gatewayPid must not be null");
+            failures = List.copyOf(failures);
+            Objects.requireNonNull(scopeDescription, "scopeDescription must not be null");
+        }
+
+        public boolean hasFailures() {
+            return !failures.isEmpty();
         }
     }
 }

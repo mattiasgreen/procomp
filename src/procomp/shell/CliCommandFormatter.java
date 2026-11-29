@@ -115,11 +115,29 @@ public final class CliCommandFormatter {
     }
 
     public String start(List<String> services, boolean detach, Duration timeout) {
+        return start(services, false, java.util.Optional.empty(), detach, timeout);
+    }
+
+    public String start(
+        List<String> services,
+        boolean all,
+        java.util.Optional<String> profile,
+        boolean detach,
+        Duration timeout
+    ) {
         Objects.requireNonNull(services, "services must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
         List<String> tokens = base("start");
         for (String svc : services) {
             tokens.add(quoteArg(svc));
+        }
+        if (all) {
+            tokens.add("--all");
+        }
+        if (profile.isPresent()) {
+            tokens.add("--profile");
+            tokens.add(quoteArg(profile.get()));
         }
         if (detach) {
             tokens.add("-d");
@@ -132,13 +150,22 @@ public final class CliCommandFormatter {
     }
 
     public String stop(List<String> services, boolean all, boolean killConflict) {
+        return stop(services, all, java.util.Optional.empty(), killConflict);
+    }
+
+    public String stop(List<String> services, boolean all, java.util.Optional<String> profile, boolean killConflict) {
         Objects.requireNonNull(services, "services must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
         List<String> tokens = base("stop");
         for (String svc : services) {
             tokens.add(quoteArg(svc));
         }
         if (all) {
             tokens.add("--all");
+        }
+        if (profile.isPresent()) {
+            tokens.add("--profile");
+            tokens.add(quoteArg(profile.get()));
         }
         if (killConflict) {
             tokens.add("--kill-conflict");
@@ -147,11 +174,29 @@ public final class CliCommandFormatter {
     }
 
     public String restart(List<String> services, boolean detach, Duration timeout) {
+        return restart(services, false, java.util.Optional.empty(), detach, timeout);
+    }
+
+    public String restart(
+        List<String> services,
+        boolean all,
+        java.util.Optional<String> profile,
+        boolean detach,
+        Duration timeout
+    ) {
         Objects.requireNonNull(services, "services must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
         List<String> tokens = base("restart");
         for (String svc : services) {
             tokens.add(quoteArg(svc));
+        }
+        if (all) {
+            tokens.add("--all");
+        }
+        if (profile.isPresent()) {
+            tokens.add("--profile");
+            tokens.add(quoteArg(profile.get()));
         }
         if (detach) {
             tokens.add("-d");
@@ -174,10 +219,22 @@ public final class CliCommandFormatter {
     }
 
     public String build(List<String> services, boolean force) {
+        return build(services, false, java.util.Optional.empty(), force);
+    }
+
+    public String build(List<String> services, boolean all, java.util.Optional<String> profile, boolean force) {
         Objects.requireNonNull(services, "services must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
         List<String> tokens = base("build");
         for (String svc : services) {
             tokens.add(quoteArg(svc));
+        }
+        if (all) {
+            tokens.add("--all");
+        }
+        if (profile.isPresent()) {
+            tokens.add("--profile");
+            tokens.add(quoteArg(profile.get()));
         }
         if (force) {
             tokens.add("--force");
@@ -186,10 +243,19 @@ public final class CliCommandFormatter {
     }
 
     public String buildCancel(String service) {
-        Objects.requireNonNull(service, "service must not be null");
+        return buildCancel(List.of(Objects.requireNonNull(service, "service must not be null")), false);
+    }
+
+    public String buildCancel(List<String> services, boolean all) {
+        Objects.requireNonNull(services, "services must not be null");
         List<String> tokens = base("build");
-        tokens.add(quoteArg(service));
+        for (String svc : services) {
+            tokens.add(quoteArg(svc));
+        }
         tokens.add("--cancel");
+        if (all) {
+            tokens.add("--all");
+        }
         return join(tokens);
     }
 

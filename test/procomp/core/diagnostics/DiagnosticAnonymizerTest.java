@@ -19,7 +19,7 @@ public final class DiagnosticAnonymizerTest {
         String configJson = """
             {
               "project": "acme-payments-estate",
-              "repositoriesRoot": "C:/Users/jdoe/acme-repos",
+              "repositoriesRoot": "../acme-repos",
               "builders": {
                 "acme-maven": { "command": ["mvn", "package"] }
               },

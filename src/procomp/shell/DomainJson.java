@@ -244,6 +244,17 @@ public final class DomainJson {
             outcomes.add(Json.obj(oObj));
         }
         root.put("outcomes", Json.arr(outcomes));
+        List<JsonValue> failures = new ArrayList<>(result.failures().size());
+        for (BuildShell.BuildServiceFailure fail : result.failures()) {
+            Map<String, JsonValue> fObj = new LinkedHashMap<>();
+            fObj.put("service", Json.str(fail.service()));
+            fObj.put("error", domainError(fail.error()));
+            failures.add(Json.obj(fObj));
+        }
+        root.put("failures", Json.arr(failures));
+        if (!result.scopeDescription().isBlank()) {
+            root.put("scope", Json.str(result.scopeDescription()));
+        }
         return Json.obj(root);
     }
 
@@ -362,6 +373,7 @@ public final class DomainJson {
             outcomes.add(Json.obj(oObj));
         }
         root.put("outcomes", Json.arr(outcomes));
+        appendTargetFailures(root, result.failures(), result.scopeDescription());
         return Json.obj(root);
     }
 
@@ -380,6 +392,7 @@ public final class DomainJson {
         root.put("outcomes", Json.arr(outcomes));
         root.put("gatewayOutcome", Json.str(result.gatewayOutcome().name()));
         root.put("gatewayPid", numOrNull(result.gatewayPid()));
+        appendTargetFailures(root, result.failures(), result.scopeDescription());
         return Json.obj(root);
     }
 
@@ -403,7 +416,26 @@ public final class DomainJson {
             outcomes.add(Json.obj(oObj));
         }
         root.put("outcomes", Json.arr(outcomes));
+        appendTargetFailures(root, result.failures(), result.scopeDescription());
         return Json.obj(root);
+    }
+
+    private static void appendTargetFailures(
+        Map<String, JsonValue> root,
+        List<ProcessShell.TargetFailure> failures,
+        String scopeDescription
+    ) {
+        List<JsonValue> failNodes = new ArrayList<>(failures.size());
+        for (ProcessShell.TargetFailure fail : failures) {
+            Map<String, JsonValue> fObj = new LinkedHashMap<>();
+            fObj.put("service", Json.str(fail.service()));
+            fObj.put("error", domainError(fail.error()));
+            failNodes.add(Json.obj(fObj));
+        }
+        root.put("failures", Json.arr(failNodes));
+        if (!scopeDescription.isBlank()) {
+            root.put("scope", Json.str(scopeDescription));
+        }
     }
 
     public static JsonValue.JsonObject gatewayStartResult(GatewayStartResult result) {

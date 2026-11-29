@@ -1,0 +1,180 @@
+package procomp.web;
+
+import procomp.Assert;
+import procomp.core.common.Json;
+import procomp.core.common.JsonValue;
+import procomp.core.common.Result;
+import procomp.core.project.Project;
+import procomp.core.project.ProjectResolver;
+import procomp.core.routing.Route;
+import procomp.fakes.FakeClock;
+import procomp.fakes.FakeHttpClient;
+import procomp.fakes.FakePortScanner;
+import procomp.fakes.FakeProcessRunner;
+import procomp.fakes.FakeProjectFiles;
+import procomp.fakes.InMemoryConfigSource;
+import procomp.fakes.InMemoryStateStore;
+import procomp.shell.ProcompRuntime;
+import procomp.shell.RoutingShell;
+import procomp.shell.ports.ProcessRunner.ExitOutcome;
+import procomp.web.ApiRouter.ApiRequest;
+import procomp.web.ApiRouter.ApiResponse;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Level 2 tests for {@link ApiRouter} scoped status, async batch build endpoints,
+ * and non-blocking per-target coordination.
+ */
+public final class BatchApiRouterTest {
+
+    private static final Instant T0 = Instant.parse("2026-11-29T10:00:00Z");
+
+    private static final String CONFIG_JSON = """
+        {
+          "project": "acme",
+          "builders": {
+            "gradle": { "command": ["./gradlew", ":{{service}}:assemble"] }
+          },
+          "runtimes": {
+            "java": { "command": ["java", "-jar", "app.jar"] }
+          },
+          "profiles": {
+            "core": { "local": ["orders"] }
+          },
+          "services": {
+            "orders": { "port": 9201, "runtime": "java", "builder": "gradle", "workingDir": "orders" },
+            "billing": { "port": 9202, "runtime": "java", "builder": "gradle", "workingDir": "billing" }
+          }
+        }
+        """;
+
+    private static Map<String, String> mutatingHeaders() {
+        return Map.of(
+            "Host", "127.0.0.1:9090",
+            "Origin", "http://127.0.0.1:9090",
+            "X-Procomp-Request", "1"
+        );
+    }
+
+    private static Map<String, String> getHeaders() {
+        return Map.of("Host", "127.0.0.1:9090");
+    }
+
+    public static void testStatusScopeLocalAndBatchBuildAccepted() throws Exception {
+        Path configPath = Path.of("C:/dev/acme/procomp.json").toAbsolutePath().normalize();
+        InMemoryConfigSource configSource = new InMemoryConfigSource(configPath.getParent())
+            .withFile(configPath, CONFIG_JSON);
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        CountDownLatch buildDone = new CountDownLatch(2);
+        FakeProcessRunner runner = new FakeProcessRunner(clock).onAttachedExit(_ -> {
+            buildDone.countDown();
+            return new ExitOutcome.Exited(0);
+        });
+        FakeProjectFiles files = new FakeProjectFiles();
+        Project project = Assert.assertOk(
+            ProjectResolver.resolve(configPath, CONFIG_JSON, _ -> Result.ok(Optional.empty()), Map.of()),
+            "resolve project"
+        );
+        Assert.assertOk(new RoutingShell(store).updateRoutes(project, List.of("orders"), Route.LOCAL), "route orders local");
+
+        ProcompRuntime runtime = ProcompRuntime.builder()
+            .configSource(configSource)
+            .stateStore(store)
+            .processRunner(runner)
+            .portScanner(new FakePortScanner())
+            .httpClient(new FakeHttpClient())
+            .projectFiles(files)
+            .clock(clock)
+            .build();
+        LiveProjectHolder holder = new LiveProjectHolder(
+            Assert.assertOk(runtime.projectLoader(), "projectLoader"),
+            Optional.of(configPath)
+        );
+        ApiRouter router = new ApiRouter(runtime, holder, 9090, Duration.ofMillis(10), Runnable::run);
+
+        // GET /api/status?scope=local returns only orders
+        ApiResponse localResp = router.handle(new ApiRequest("GET", "/api/status", "scope=local", getHeaders(), ""));
+        Assert.assertEquals(200, localResp.statusCode(), "status 200");
+        JsonValue.JsonObject localRoot = (JsonValue.JsonObject) Assert.assertOk(Json.parse(localResp.body()), "parse local status");
+        Assert.assertEquals("local", ((JsonValue.JsonString) localRoot.get("scope").orElseThrow()).value(), "scope=local");
+        JsonValue.JsonObject data = (JsonValue.JsonObject) localRoot.get("data").orElseThrow();
+        JsonValue.JsonArray services = (JsonValue.JsonArray) data.get("services").orElseThrow();
+        Assert.assertEquals(1, services.elements().size(), "only 1 LOCAL service returned");
+
+        // POST /api/builds/start with all=true returns 202 Accepted with both buildable services
+        ApiResponse buildResp = router.handle(new ApiRequest(
+            "POST", "/api/builds/start", "", mutatingHeaders(), "{\"all\":true}"
+        ));
+        Assert.assertEquals(202, buildResp.statusCode(), "batch build returns 202");
+        Assert.assertTrue(buildDone.await(5, TimeUnit.SECONDS), "both builds executed");
+        JsonValue.JsonObject buildRoot = (JsonValue.JsonObject) Assert.assertOk(Json.parse(buildResp.body()), "parse build resp");
+        Assert.assertEquals("procomp --config " + configPath + " build --all",
+            ((JsonValue.JsonString) buildRoot.get("cliCommand").orElseThrow()).value(),
+            "verbatim cliCommand");
+    }
+
+    public static void testPerTargetGuardRejectsDuplicateButDoesNotBlockUnrelatedService() {
+        Path configPath = Path.of("C:/dev/acme/procomp.json").toAbsolutePath().normalize();
+        InMemoryConfigSource configSource = new InMemoryConfigSource(configPath.getParent())
+            .withFile(configPath, CONFIG_JSON);
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        FakeProcessRunner runner = new FakeProcessRunner(clock);
+        FakeProjectFiles files = new FakeProjectFiles();
+        Project project = Assert.assertOk(
+            ProjectResolver.resolve(configPath, CONFIG_JSON, _ -> Result.ok(Optional.empty()), Map.of()),
+            "resolve project"
+        );
+        for (var svc : project.services().values()) {
+            files.withDirectory(svc.workingDir());
+        }
+
+        ProcompRuntime runtime = ProcompRuntime.builder()
+            .configSource(configSource)
+            .stateStore(store)
+            .processRunner(runner)
+            .portScanner(new FakePortScanner())
+            .httpClient(new FakeHttpClient())
+            .projectFiles(files)
+            .clock(clock)
+            .build();
+        LiveProjectHolder holder = new LiveProjectHolder(
+            Assert.assertOk(runtime.projectLoader(), "projectLoader"),
+            Optional.of(configPath)
+        );
+        ApiRouter router = new ApiRouter(runtime, holder, 9090);
+
+        // Simulate an in-flight start on 'orders'
+        Assert.assertTrue(runtime.coordinator().tryAcquireServiceProcess("acme", "orders", "start").isEmpty(), "acquire orders");
+        try {
+            // Concurrent start on same service 'orders' is rejected cleanly
+            ApiResponse conflictResp = router.handle(new ApiRequest(
+                "POST", "/api/services/start", "", mutatingHeaders(), "{\"services\":[\"orders\"],\"detach\":true}"
+            ));
+            Assert.assertTrue(conflictResp.statusCode() >= 400, "duplicate start on orders rejected");
+
+            // Concurrent route edit on 'billing' succeeds immediately without blocking!
+            ApiResponse routeResp = router.handle(new ApiRequest(
+                "PUT", "/api/routes", "", mutatingHeaders(), "{\"services\":[\"billing\"],\"route\":\"LOCAL\"}"
+            ));
+            Assert.assertEquals(200, routeResp.statusCode(), "route edit on billing not blocked by orders start");
+
+            // Concurrent start on unrelated 'billing' succeeds immediately without blocking!
+            ApiResponse billingStartResp = router.handle(new ApiRequest(
+                "POST", "/api/services/start", "", mutatingHeaders(), "{\"services\":[\"billing\"],\"detach\":true}"
+            ));
+            Assert.assertEquals(200, billingStartResp.statusCode(), "start on billing not blocked by orders start");
+        } finally {
+            runtime.coordinator().releaseServiceProcess("acme", "orders");
+        }
+    }
+}

@@ -73,7 +73,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
@@ -99,8 +98,6 @@ public final class ApiRouter {
     private final CliCommandFormatter cli;
     private final int boundPort;
     private final Duration logsPollInterval;
-    private final ReentrantLock mutationLock = new ReentrantLock();
-    private final ConcurrentHashMap<String, Boolean> launchingBuilds = new ConcurrentHashMap<>();
     private final Executor buildExecutor;
 
     public ApiRouter(ProcompRuntime runtime, LiveProjectHolder projectHolder, int boundPort) {
@@ -252,7 +249,21 @@ public final class ApiRouter {
             if (!"GET".equals(method)) {
                 return methodNotAllowed(method, "GET");
             }
-            return handleStatus();
+            return handleStatus(request.rawQuery());
+        }
+
+        if ("/api/builds/start".equals(path)) {
+            if (!"POST".equals(method)) {
+                return methodNotAllowed(method, "POST");
+            }
+            return handleBatchBuildStart(request);
+        }
+
+        if ("/api/builds/cancel".equals(path)) {
+            if (!"POST".equals(method)) {
+                return methodNotAllowed(method, "POST");
+            }
+            return handleBatchBuildCancel(request);
         }
 
         if ("/api/diagnostics".equals(path)) {
@@ -505,8 +516,26 @@ public final class ApiRouter {
         }
     }
 
-    private ApiResponse handleStatus() {
+    private ApiResponse handleStatus(String rawQuery) {
         String cliCommand = cli.status(false);
+        StatusShell.StatusScope scope = StatusShell.StatusScope.ALL;
+        if (rawQuery != null && !rawQuery.isBlank()) {
+            Result<Map<String, String>, DomainError> qRes = parseQuery(rawQuery);
+            if (qRes instanceof Result.Err<Map<String, String>, DomainError>(DomainError err)) {
+                return errorResponse(400, err, cliCommand);
+            }
+            String rawScope = ((Result.Ok<Map<String, String>, DomainError>) qRes).value().getOrDefault("scope", "all");
+            if ("local".equalsIgnoreCase(rawScope)) {
+                scope = StatusShell.StatusScope.LOCAL;
+            } else if (!"all".equalsIgnoreCase(rawScope) && !rawScope.isBlank()) {
+                return errorResponse(
+                    400,
+                    DomainError.of("INVALID_REQUEST", "Invalid status scope '" + rawScope + "': expected 'all' or 'local'"),
+                    cliCommand
+                );
+            }
+        }
+
         Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
         if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
@@ -520,7 +549,7 @@ public final class ApiRouter {
         }
         StatusShell statusShell = ((Result.Ok<StatusShell, DomainError>) statusShellRes).value();
 
-        Result<EstateStatus, DomainError> estateRes = statusShell.status(project);
+        Result<EstateStatus, DomainError> estateRes = statusShell.status(project, scope);
         if (estateRes instanceof Result.Err<EstateStatus, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
         }
@@ -529,6 +558,7 @@ public final class ApiRouter {
         List<ProfileDefinition> profiles = List.copyOf(project.profiles().values());
         Map<String, JsonValue> envelope = new LinkedHashMap<>();
         envelope.put("data", DomainJson.estateStatus(estate));
+        envelope.put("scope", Json.str(scope.name().toLowerCase(Locale.ROOT)));
         envelope.put("profiles", DomainJson.profilesArray(profiles));
         envelope.put("configPath", Json.str(loaded.configPath().toString()));
         envelope.put("cliCommand", Json.str(cliCommand));
@@ -571,14 +601,15 @@ public final class ApiRouter {
         List<String> repositories = ((Result.Ok<List<String>, DomainError>) reposRes).value();
         String cliCommand = cli.gitHooksInstall(repositories);
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock lock = runtime.coordinator().routingLock(project.name());
+        lock.lock();
+        try {
             Result<GitHooksShell, DomainError> shellRes = runtime.gitHooksShell();
             if (shellRes instanceof Result.Err<GitHooksShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -593,7 +624,7 @@ public final class ApiRouter {
                 cliCommand
             );
         } finally {
-            mutationLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -679,22 +710,21 @@ public final class ApiRouter {
             return domainErrorResponse(err, cliCommand);
         }
 
-        String launchKey = project.name() + "\0" + serviceName;
-        if (!force && launchingBuilds.putIfAbsent(launchKey, Boolean.TRUE) != null) {
+        if (!force && runtime.coordinator().tryAcquireServiceBuild(project.name(), serviceName, "build").isPresent()) {
             return domainErrorResponse(
                 DomainError.of("BUILD_ALREADY_RUNNING", "Build Run for service '" + serviceName + "' is already starting"),
                 cliCommand
             );
         }
         if (force) {
-            launchingBuilds.put(launchKey, Boolean.TRUE);
+            runtime.coordinator().forceAcquireServiceBuild(project.name(), serviceName, "build");
         }
 
         buildExecutor.execute(() -> {
             try {
                 buildShell.build(project, new BuildRequest(List.of(serviceName), force, Optional.empty()));
             } finally {
-                launchingBuilds.remove(launchKey);
+                runtime.coordinator().releaseServiceBuild(project.name(), serviceName);
             }
         });
 
@@ -705,6 +735,149 @@ public final class ApiRouter {
         envelope.put("data", Json.obj(data));
         envelope.put("cliCommand", Json.str(cliCommand));
         return ApiResponse.json(202, Json.obj(envelope));
+    }
+
+    private ApiResponse handleBatchBuildStart(ApiRequest request) {
+        Result<JsonValue.JsonObject, DomainError> objRes = parseJsonObject(request.body(), true);
+        if (objRes instanceof Result.Err<JsonValue.JsonObject, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        JsonValue.JsonObject obj = ((Result.Ok<JsonValue.JsonObject, DomainError>) objRes).value();
+        Result<List<String>, DomainError> servicesRes = readStringList(obj, "services", false);
+        if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+        if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Boolean, DomainError> forceRes = readOptionalBoolean(obj, "force", false);
+        if (forceRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", BuildShell.DEFAULT_MAX_CONCURRENCY);
+        if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+
+        List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+        boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        boolean force = ((Result.Ok<Boolean, DomainError>) forceRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
+        int jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
+        String cliCommand = cli.build(services, all, profile, force);
+
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<BuildShell, DomainError> shellRes = runtime.buildShell();
+        if (shellRes instanceof Result.Err<BuildShell, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        BuildShell buildShell = ((Result.Ok<BuildShell, DomainError>) shellRes).value();
+
+        BuildRequest buildReq = new BuildRequest(services, all, profile, force, Optional.empty(), jobs);
+        Result<List<String>, DomainError> targetNamesRes = buildShell.resolveTargetNames(project, buildReq);
+        if (targetNamesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<String> targetNames = ((Result.Ok<List<String>, DomainError>) targetNamesRes).value();
+
+        List<String> acquired = new ArrayList<>();
+        for (String svc : targetNames) {
+            if (!force && runtime.coordinator().tryAcquireServiceBuild(project.name(), svc, "build").isPresent()) {
+                for (String held : acquired) {
+                    runtime.coordinator().releaseServiceBuild(project.name(), held);
+                }
+                return domainErrorResponse(
+                    DomainError.of("BUILD_ALREADY_RUNNING", "Build Run for service '" + svc + "' is already starting"),
+                    cliCommand
+                );
+            }
+            if (force) {
+                runtime.coordinator().forceAcquireServiceBuild(project.name(), svc, "build");
+            }
+            acquired.add(svc);
+        }
+
+        if (!targetNames.isEmpty()) {
+            buildExecutor.execute(() -> {
+                try {
+                    buildShell.build(project, new BuildRequest(targetNames, false, Optional.empty(), force, Optional.empty(), jobs));
+                } finally {
+                    for (String svc : acquired) {
+                        runtime.coordinator().releaseServiceBuild(project.name(), svc);
+                    }
+                }
+            });
+        }
+
+        List<JsonValue> targetNodes = targetNames.stream().map(s -> (JsonValue) Json.str(s)).toList();
+        Map<String, JsonValue> data = new LinkedHashMap<>();
+        data.put("project", Json.str(project.name()));
+        data.put("services", Json.arr(targetNodes));
+        data.put("status", Json.str("ACCEPTED"));
+        Map<String, JsonValue> envelope = new LinkedHashMap<>();
+        envelope.put("data", Json.obj(data));
+        envelope.put("cliCommand", Json.str(cliCommand));
+        return ApiResponse.json(202, Json.obj(envelope));
+    }
+
+    private ApiResponse handleBatchBuildCancel(ApiRequest request) {
+        Result<JsonValue.JsonObject, DomainError> objRes = parseJsonObject(request.body(), true);
+        if (objRes instanceof Result.Err<JsonValue.JsonObject, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        JsonValue.JsonObject obj = ((Result.Ok<JsonValue.JsonObject, DomainError>) objRes).value();
+        Result<List<String>, DomainError> servicesRes = readStringList(obj, "services", false);
+        if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+        if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+
+        List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+        boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
+        String cliCommand = cli.buildCancel(services, all);
+
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<BuildShell, DomainError> shellRes = runtime.buildShell();
+        if (shellRes instanceof Result.Err<BuildShell, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Result<List<CancelResult>, DomainError> cancelRes =
+            ((Result.Ok<BuildShell, DomainError>) shellRes).value().cancelBatch(project, services, all, profile);
+        if (cancelRes instanceof Result.Err<List<CancelResult>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<CancelResult> results = ((Result.Ok<List<CancelResult>, DomainError>) cancelRes).value();
+        List<JsonValue> nodes = new ArrayList<>(results.size());
+        for (CancelResult item : results) {
+            nodes.add(DomainJson.cancelResult(project, item));
+        }
+        Map<String, JsonValue> data = new LinkedHashMap<>();
+        data.put("project", Json.str(project.name()));
+        data.put("results", Json.arr(nodes));
+        return okEnvelope(Json.obj(data), cliCommand);
     }
 
     private ApiResponse handleCancelBuild(String rawName) {
@@ -757,14 +930,15 @@ public final class ApiRouter {
 
         String cliCommand = cli.updateRoutes(services, route);
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock lock = runtime.coordinator().routingLock(project.name());
+        lock.lock();
+        try {
             Result<RoutingShell, DomainError> shellRes = runtime.routingShell();
             if (shellRes instanceof Result.Err<RoutingShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -777,7 +951,7 @@ public final class ApiRouter {
             RoutingTable updated = ((Result.Ok<RoutingTable, DomainError>) updateRes).value();
             return okEnvelope(DomainJson.routingTable(project, updated), cliCommand);
         } finally {
-            mutationLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -789,14 +963,15 @@ public final class ApiRouter {
         String profileName = ((Result.Ok<String, DomainError>) nameRes).value();
         String cliCommand = cli.useProfile(profileName);
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock lock = runtime.coordinator().routingLock(project.name());
+        lock.lock();
+        try {
             Result<RoutingShell, DomainError> shellRes = runtime.routingShell();
             if (shellRes instanceof Result.Err<RoutingShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -809,7 +984,7 @@ public final class ApiRouter {
             RoutingTable updated = ((Result.Ok<RoutingTable, DomainError>) useRes).value();
             return okEnvelope(DomainJson.routingTable(project, updated), cliCommand);
         } finally {
-            mutationLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -861,7 +1036,14 @@ public final class ApiRouter {
             cliCommand = cli.saveProfile(profileName, locals);
         }
 
-        mutationLock.lock();
+        Result<LoadedProject, DomainError> initialLoadedRes = projectHolder.current();
+        if (initialLoadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        String projectName = ((Result.Ok<LoadedProject, DomainError>) initialLoadedRes).value().project().name();
+
+        ReentrantLock lock = runtime.coordinator().routingLock(projectName);
+        lock.lock();
         try {
             Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
             if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
@@ -910,7 +1092,7 @@ public final class ApiRouter {
             data.put("profiles", DomainJson.profilesArray(List.copyOf(saved.loaded().project().profiles().values())));
             return okEnvelope(Json.obj(data), cliCommand);
         } finally {
-            mutationLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -922,7 +1104,14 @@ public final class ApiRouter {
         String profileName = ((Result.Ok<String, DomainError>) nameRes).value();
         String cliCommand = cli.deleteProfile(profileName);
 
-        mutationLock.lock();
+        Result<LoadedProject, DomainError> initialLoadedRes = projectHolder.current();
+        if (initialLoadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        String projectName = ((Result.Ok<LoadedProject, DomainError>) initialLoadedRes).value().project().name();
+
+        ReentrantLock lock = runtime.coordinator().routingLock(projectName);
+        lock.lock();
         try {
             Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
             if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
@@ -947,7 +1136,7 @@ public final class ApiRouter {
             data.put("profiles", DomainJson.profilesArray(List.copyOf(deleted.loaded().project().profiles().values())));
             return okEnvelope(Json.obj(data), cliCommand);
         } finally {
-            mutationLock.unlock();
+            lock.unlock();
         }
     }
 
@@ -962,6 +1151,14 @@ public final class ApiRouter {
         if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+        if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
         Result<Boolean, DomainError> detachRes = readOptionalBoolean(obj, "detach", false);
         if (detachRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
@@ -974,33 +1171,44 @@ public final class ApiRouter {
         if (timeoutRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", StartRequest.DEFAULT_JOBS);
+        if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
 
         List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+        boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
         boolean detach = ((Result.Ok<Boolean, DomainError>) detachRes).value();
         Duration timeout = Duration.ofSeconds(((Result.Ok<Integer, DomainError>) timeoutRes).value());
-        String cliCommand = cli.start(services, detach, timeout);
+        int jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
+        String cliCommand = cli.start(services, all, profile, detach, timeout);
 
-        mutationLock.lock();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "start");
+        if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<String> acquired = ((Result.Ok<List<String>, DomainError>) acquiredRes).value();
         try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
-
             Result<ProcessShell, DomainError> shellRes = runtime.processShell();
             if (shellRes instanceof Result.Err<ProcessShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             Result<StartResult, DomainError> startRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
-                .start(project, new StartRequest(services, detach, timeout));
+                .start(project, new StartRequest(services, all, profile, detach, timeout, jobs));
             if (startRes instanceof Result.Err<StartResult, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             StartResult result = ((Result.Ok<StartResult, DomainError>) startRes).value();
             return okEnvelope(DomainJson.startResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            releaseServiceProcessGuards(project.name(), acquired);
         }
     }
 
@@ -1012,8 +1220,11 @@ public final class ApiRouter {
         }
 
         List<String> services;
+        boolean all = false;
+        Optional<String> profile = Optional.empty();
         boolean detach;
         int timeoutSeconds;
+        int jobs = StartRequest.DEFAULT_JOBS;
         if (!request.body().isBlank()) {
             Result<JsonValue.JsonObject, DomainError> objRes = parseJsonObject(request.body(), false);
             if (objRes instanceof Result.Err<JsonValue.JsonObject, DomainError>(DomainError err)) {
@@ -1023,6 +1234,16 @@ public final class ApiRouter {
             JsonValue.JsonObject obj = ((Result.Ok<JsonValue.JsonObject, DomainError>) objRes).value();
             Result<List<String>, DomainError> servicesRes = readStringList(obj, "services", false);
             if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
+            Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+            if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
+            Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+            if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
                 sendSseError(sink, err, "");
                 return;
             }
@@ -1040,9 +1261,17 @@ public final class ApiRouter {
                 sendSseError(sink, err, "");
                 return;
             }
+            Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", StartRequest.DEFAULT_JOBS);
+            if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
             services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+            all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+            profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
             detach = ((Result.Ok<Boolean, DomainError>) detachRes).value();
             timeoutSeconds = ((Result.Ok<Integer, DomainError>) timeoutRes).value();
+            jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
         } else {
             Result<Map<String, String>, DomainError> queryRes = parseQuery(request.rawQuery());
             if (queryRes instanceof Result.Err<Map<String, String>, DomainError>(DomainError err)) {
@@ -1071,19 +1300,24 @@ public final class ApiRouter {
         }
 
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
-        String cliCommand = cli.start(services, detach, timeout);
+        String cliCommand = cli.start(services, all, profile, detach, timeout);
 
         sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                sendSseError(sink, err, cliCommand);
-                return;
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            sendSseError(sink, err, cliCommand);
+            return;
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "start");
+        if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            sendSseError(sink, err, cliCommand);
+            return;
+        }
+        List<String> acquired = ((Result.Ok<List<String>, DomainError>) acquiredRes).value();
+        try {
             ProcompRuntime streamRuntime = runtime.withObserver(event -> {
                 if (event instanceof ProgressEvent.StatusMessage) {
                     sink.send("progress", Json.stringify(DomainJson.progressEvent(event)));
@@ -1095,7 +1329,7 @@ public final class ApiRouter {
                 return;
             }
             Result<StartResult, DomainError> startRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
-                .start(project, new StartRequest(services, detach, timeout));
+                .start(project, new StartRequest(services, all, profile, detach, timeout, jobs));
             if (startRes instanceof Result.Err<StartResult, DomainError>(DomainError err)) {
                 sendSseError(sink, err, cliCommand);
                 return;
@@ -1106,7 +1340,7 @@ public final class ApiRouter {
             doneObj.put("cliCommand", Json.str(cliCommand));
             sink.send("done", Json.stringify(Json.obj(doneObj)));
         } finally {
-            mutationLock.unlock();
+            releaseServiceProcessGuards(project.name(), acquired);
         }
     }
 
@@ -1125,37 +1359,51 @@ public final class ApiRouter {
         if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
         Result<Boolean, DomainError> killConflictRes = readOptionalBoolean(obj, "killConflict", false);
         if (killConflictRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", StopRequest.DEFAULT_JOBS);
+        if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
 
         List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
         boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
         boolean killConflict = ((Result.Ok<Boolean, DomainError>) killConflictRes).value();
-        String cliCommand = cli.stop(services, all, killConflict);
+        int jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
+        String cliCommand = cli.stop(services, all, profile, killConflict);
 
-        mutationLock.lock();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "stop");
+        if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<String> acquired = ((Result.Ok<List<String>, DomainError>) acquiredRes).value();
         try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
-
             Result<ProcessShell, DomainError> shellRes = runtime.processShell();
             if (shellRes instanceof Result.Err<ProcessShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             Result<StopResult, DomainError> stopRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
-                .stop(project, new StopRequest(services, all, killConflict, StopRequest.DEFAULT_GRACEFUL_TIMEOUT));
+                .stop(project, new StopRequest(services, all, profile, killConflict, StopRequest.DEFAULT_GRACEFUL_TIMEOUT, jobs));
             if (stopRes instanceof Result.Err<StopResult, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             StopResult result = ((Result.Ok<StopResult, DomainError>) stopRes).value();
             return okEnvelope(DomainJson.stopResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            releaseServiceProcessGuards(project.name(), acquired);
         }
     }
 
@@ -1170,6 +1418,14 @@ public final class ApiRouter {
         if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+        if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
         Result<Boolean, DomainError> detachRes = readOptionalBoolean(obj, "detach", false);
         if (detachRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
@@ -1182,40 +1438,57 @@ public final class ApiRouter {
         if (timeoutRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", RestartRequest.DEFAULT_JOBS);
+        if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
 
         List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+        boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
         boolean detach = ((Result.Ok<Boolean, DomainError>) detachRes).value();
         Duration timeout = Duration.ofSeconds(((Result.Ok<Integer, DomainError>) timeoutRes).value());
-        String cliCommand = cli.restart(services, detach, timeout);
+        int jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
+        String cliCommand = cli.restart(services, all, profile, detach, timeout);
 
-        mutationLock.lock();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "restart");
+        if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        List<String> acquired = ((Result.Ok<List<String>, DomainError>) acquiredRes).value();
         try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
-
             Result<ProcessShell, DomainError> shellRes = runtime.processShell();
             if (shellRes instanceof Result.Err<ProcessShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             Result<RestartResult, DomainError> restartRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
-                .restart(project, new RestartRequest(services, detach, timeout));
+                .restart(
+                    project,
+                    new RestartRequest(services, all, profile, detach, timeout, RestartRequest.DEFAULT_GRACEFUL_TIMEOUT, jobs)
+                );
             if (restartRes instanceof Result.Err<RestartResult, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
             }
             RestartResult result = ((Result.Ok<RestartResult, DomainError>) restartRes).value();
             return okEnvelope(DomainJson.restartResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            releaseServiceProcessGuards(project.name(), acquired);
         }
     }
 
     private void handleRestartServicesStream(ApiRequest request, SseSink sink) {
         List<String> services;
+        boolean all = false;
+        Optional<String> profile = Optional.empty();
         boolean detach;
         int timeoutSeconds;
+        int jobs = RestartRequest.DEFAULT_JOBS;
         if (!request.body().isBlank()) {
             Result<JsonValue.JsonObject, DomainError> objRes = parseJsonObject(request.body(), false);
             if (objRes instanceof Result.Err<JsonValue.JsonObject, DomainError>(DomainError err)) {
@@ -1225,6 +1498,16 @@ public final class ApiRouter {
             JsonValue.JsonObject obj = ((Result.Ok<JsonValue.JsonObject, DomainError>) objRes).value();
             Result<List<String>, DomainError> servicesRes = readStringList(obj, "services", false);
             if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
+            Result<Boolean, DomainError> allRes = readOptionalBoolean(obj, "all", false);
+            if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
+            Result<Optional<String>, DomainError> profileRes = readOptionalString(obj, "profile");
+            if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
                 sendSseError(sink, err, "");
                 return;
             }
@@ -1242,9 +1525,17 @@ public final class ApiRouter {
                 sendSseError(sink, err, "");
                 return;
             }
+            Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(obj, "jobs", RestartRequest.DEFAULT_JOBS);
+            if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+                sendSseError(sink, err, "");
+                return;
+            }
             services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+            all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+            profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
             detach = ((Result.Ok<Boolean, DomainError>) detachRes).value();
             timeoutSeconds = ((Result.Ok<Integer, DomainError>) timeoutRes).value();
+            jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
         } else {
             Result<Map<String, String>, DomainError> queryRes = parseQuery(request.rawQuery());
             if (queryRes instanceof Result.Err<Map<String, String>, DomainError>(DomainError err)) {
@@ -1272,18 +1563,23 @@ public final class ApiRouter {
         }
 
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
-        String cliCommand = cli.restart(services, detach, timeout);
+        String cliCommand = cli.restart(services, all, profile, detach, timeout);
         sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                sendSseError(sink, err, cliCommand);
-                return;
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            sendSseError(sink, err, cliCommand);
+            return;
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "restart");
+        if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            sendSseError(sink, err, cliCommand);
+            return;
+        }
+        List<String> acquired = ((Result.Ok<List<String>, DomainError>) acquiredRes).value();
+        try {
             ProcompRuntime streamRuntime = runtime.withObserver(event -> {
                 if (event instanceof ProgressEvent.StatusMessage) {
                     sink.send("progress", Json.stringify(DomainJson.progressEvent(event)));
@@ -1295,7 +1591,10 @@ public final class ApiRouter {
                 return;
             }
             Result<RestartResult, DomainError> restartRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
-                .restart(project, new RestartRequest(services, detach, timeout));
+                .restart(
+                    project,
+                    new RestartRequest(services, all, profile, detach, timeout, RestartRequest.DEFAULT_GRACEFUL_TIMEOUT, jobs)
+                );
             if (restartRes instanceof Result.Err<RestartResult, DomainError>(DomainError err)) {
                 sendSseError(sink, err, cliCommand);
                 return;
@@ -1306,7 +1605,34 @@ public final class ApiRouter {
             doneObj.put("cliCommand", Json.str(cliCommand));
             sink.send("done", Json.stringify(Json.obj(doneObj)));
         } finally {
-            mutationLock.unlock();
+            releaseServiceProcessGuards(project.name(), acquired);
+        }
+    }
+
+    private Result<List<String>, DomainError> acquireServiceProcessGuards(
+        String projectName,
+        List<String> serviceNames,
+        String operation
+    ) {
+        List<String> acquired = new ArrayList<>();
+        for (String svc : serviceNames) {
+            Optional<String> busy = runtime.coordinator().tryAcquireServiceProcess(projectName, svc, operation);
+            if (busy.isPresent()) {
+                releaseServiceProcessGuards(projectName, acquired);
+                return Result.err(DomainError.of(
+                    "SERVICE_OPERATION_IN_PROGRESS",
+                    "Service '" + svc + "' already has a '" + busy.get() + "' operation in progress",
+                    Map.of("service", svc, "activeOperation", busy.get())
+                ));
+            }
+            acquired.add(svc);
+        }
+        return Result.ok(acquired);
+    }
+
+    private void releaseServiceProcessGuards(String projectName, List<String> serviceNames) {
+        for (String svc : serviceNames) {
+            runtime.coordinator().releaseServiceProcess(projectName, svc);
         }
     }
 
@@ -1334,14 +1660,15 @@ public final class ApiRouter {
         Duration timeout = Duration.ofSeconds(((Result.Ok<Integer, DomainError>) timeoutRes).value());
         String cliCommand = cli.gatewayStart(detach, timeout);
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock gwLock = runtime.coordinator().gatewayLock(project.name());
+        gwLock.lock();
+        try {
             Result<GatewayShell, DomainError> shellRes = runtime.gatewayShell();
             if (shellRes instanceof Result.Err<GatewayShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -1354,21 +1681,22 @@ public final class ApiRouter {
             GatewayStartResult result = ((Result.Ok<GatewayStartResult, DomainError>) startRes).value();
             return okEnvelope(DomainJson.gatewayStartResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            gwLock.unlock();
         }
     }
 
     private ApiResponse handleGatewayStop() {
         String cliCommand = cli.gatewayStop();
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock gwLock = runtime.coordinator().gatewayLock(project.name());
+        gwLock.lock();
+        try {
             Result<GatewayShell, DomainError> shellRes = runtime.gatewayShell();
             if (shellRes instanceof Result.Err<GatewayShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -1381,7 +1709,7 @@ public final class ApiRouter {
             GatewayStopResult result = ((Result.Ok<GatewayStopResult, DomainError>) stopRes).value();
             return okEnvelope(DomainJson.gatewayStopResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            gwLock.unlock();
         }
     }
 
@@ -1409,14 +1737,15 @@ public final class ApiRouter {
         Duration timeout = Duration.ofSeconds(((Result.Ok<Integer, DomainError>) timeoutRes).value());
         String cliCommand = cli.gatewayRestart(detach, timeout);
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock gwLock = runtime.coordinator().gatewayLock(project.name());
+        gwLock.lock();
+        try {
             Result<GatewayShell, DomainError> shellRes = runtime.gatewayShell();
             if (shellRes instanceof Result.Err<GatewayShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -1429,21 +1758,22 @@ public final class ApiRouter {
             GatewayRestartResult result = ((Result.Ok<GatewayRestartResult, DomainError>) restartRes).value();
             return okEnvelope(DomainJson.gatewayRestartResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            gwLock.unlock();
         }
     }
 
     private ApiResponse handleGatewayReconcile() {
         String cliCommand = cli.gatewayReconcile();
 
-        mutationLock.lock();
-        try {
-            Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
-            if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
-                return domainErrorResponse(err, cliCommand);
-            }
-            Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
+        ReentrantLock gwLock = runtime.coordinator().gatewayLock(project.name());
+        gwLock.lock();
+        try {
             Result<GatewayShell, DomainError> shellRes = runtime.gatewayShell();
             if (shellRes instanceof Result.Err<GatewayShell, DomainError>(DomainError err)) {
                 return domainErrorResponse(err, cliCommand);
@@ -1456,7 +1786,7 @@ public final class ApiRouter {
             GatewayReconcileResult result = ((Result.Ok<GatewayReconcileResult, DomainError>) reconcileRes).value();
             return okEnvelope(DomainJson.gatewayReconcileResult(result), cliCommand);
         } finally {
-            mutationLock.unlock();
+            gwLock.unlock();
         }
     }
 
@@ -2006,13 +2336,28 @@ public final class ApiRouter {
         if (allRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Optional<String>, DomainError> profileRes = readOptionalString(body, "profile");
+        if (profileRes instanceof Result.Err<Optional<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
         Result<Boolean, DomainError> forceRes = readOptionalBoolean(body, "force", false);
         if (forceRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
             return errorResponse(400, err, "");
         }
+        Result<Boolean, DomainError> asyncRes = readOptionalBoolean(body, "async", false);
+        if (asyncRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        Result<Integer, DomainError> jobsRes = readOptionalPositiveInt(body, "jobs", GitShell.DEFAULT_MAX_CONCURRENCY);
+        if (jobsRes instanceof Result.Err<Integer, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
         List<String> targets = ((Result.Ok<List<String>, DomainError>) targetsRes).value();
         boolean all = ((Result.Ok<Boolean, DomainError>) allRes).value();
+        Optional<String> profile = ((Result.Ok<Optional<String>, DomainError>) profileRes).value();
         boolean force = ((Result.Ok<Boolean, DomainError>) forceRes).value();
+        boolean async = ((Result.Ok<Boolean, DomainError>) asyncRes).value();
+        int jobs = ((Result.Ok<Integer, DomainError>) jobsRes).value();
         String cliCommand = cli.gitOp(op, targets, all, force);
 
         Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
@@ -2025,10 +2370,67 @@ public final class ApiRouter {
             return domainErrorResponse(err, cliCommand);
         }
         GitShell shell = ((Result.Ok<GitShell, DomainError>) shellRes).value();
+
+        if (async) {
+            Result<List<procomp.core.project.RepositoryRef>, DomainError> reposRes =
+                shell.resolveBatchRepositories(project, targets, all, profile);
+            if (reposRes instanceof Result.Err<List<procomp.core.project.RepositoryRef>, DomainError>(DomainError err)) {
+                return domainErrorResponse(err, cliCommand);
+            }
+            List<procomp.core.project.RepositoryRef> repos =
+                ((Result.Ok<List<procomp.core.project.RepositoryRef>, DomainError>) reposRes).value();
+            List<String> repoNames = repos.stream().map(procomp.core.project.RepositoryRef::name).toList();
+
+            List<String> acquired = new ArrayList<>();
+            for (String repoName : repoNames) {
+                if (!force && runtime.coordinator().tryAcquireRepositoryGit(project.name(), repoName, op).isPresent()) {
+                    for (String held : acquired) {
+                        runtime.coordinator().releaseRepositoryGit(project.name(), held);
+                    }
+                    return domainErrorResponse(
+                        DomainError.of("GIT_RUN_ALREADY_RUNNING", "Git operation is already in progress for Repository '" + repoName + "'"),
+                        cliCommand
+                    );
+                }
+                if (force) {
+                    runtime.coordinator().forceAcquireRepositoryGit(project.name(), repoName, op);
+                }
+                acquired.add(repoName);
+            }
+
+            if (!repoNames.isEmpty()) {
+                buildExecutor.execute(() -> {
+                    try {
+                        switch (op) {
+                            case "clone" -> shell.cloneRepositories(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
+                            case "fetch" -> shell.fetch(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
+                            case "pull" -> shell.pull(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
+                            default -> { /* validated below */ }
+                        }
+                    } finally {
+                        for (String repoName : acquired) {
+                            runtime.coordinator().releaseRepositoryGit(project.name(), repoName);
+                        }
+                    }
+                });
+            }
+
+            List<JsonValue> repoNodes = repoNames.stream().map(r -> (JsonValue) Json.str(r)).toList();
+            Map<String, JsonValue> data = new LinkedHashMap<>();
+            data.put("project", Json.str(project.name()));
+            data.put("operation", Json.str(op));
+            data.put("repositories", Json.arr(repoNodes));
+            data.put("status", Json.str("ACCEPTED"));
+            Map<String, JsonValue> envelope = new LinkedHashMap<>();
+            envelope.put("data", Json.obj(data));
+            envelope.put("cliCommand", Json.str(cliCommand));
+            return ApiResponse.json(202, Json.obj(envelope));
+        }
+
         Result<GitShell.GitBatchReport, DomainError> batchRes = switch (op) {
-            case "clone" -> shell.cloneRepositories(project, targets, all, force, Optional.empty());
-            case "fetch" -> shell.fetch(project, targets, all, force, Optional.empty());
-            case "pull" -> shell.pull(project, targets, all, force, Optional.empty());
+            case "clone" -> shell.cloneRepositories(project, targets, all, profile, force, Optional.empty(), jobs);
+            case "fetch" -> shell.fetch(project, targets, all, profile, force, Optional.empty(), jobs);
+            case "pull" -> shell.pull(project, targets, all, profile, force, Optional.empty(), jobs);
             default -> Result.err(DomainError.of("INVALID_REQUEST", "Unsupported git op: " + op));
         };
         if (batchRes instanceof Result.Err<GitShell.GitBatchReport, DomainError>(DomainError err)) {
@@ -2367,6 +2769,21 @@ public final class ApiRouter {
             }
         }
         return Result.err(DomainError.of("INVALID_REQUEST", "Field '" + field + "' must be a positive integer"));
+    }
+
+    private static Result<Optional<String>, DomainError> readOptionalString(
+        JsonValue.JsonObject obj,
+        String field
+    ) {
+        Optional<JsonValue> valOpt = obj.get(field);
+        if (valOpt.isEmpty() || valOpt.get() instanceof JsonValue.JsonNull) {
+            return Result.ok(Optional.empty());
+        }
+        if (valOpt.get() instanceof JsonValue.JsonString(String s)) {
+            String trimmed = s.trim();
+            return Result.ok(trimmed.isEmpty() ? Optional.empty() : Optional.of(trimmed));
+        }
+        return Result.err(DomainError.of("INVALID_REQUEST", "Field '" + field + "' must be a string"));
     }
 
     private static Result<Map<String, String>, DomainError> parseQuery(String rawQuery) {

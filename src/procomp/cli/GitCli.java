@@ -46,13 +46,13 @@ public final class GitCli {
 
         record Status(List<String> targets, boolean localOnly, boolean fetch, boolean all, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
         record Branches(String target, boolean json) implements Action {}
-        record Clone(List<String> targets, boolean all, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
-        record Fetch(List<String> targets, boolean all, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
-        record Pull(List<String> targets, boolean all, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
-        record Switch(Optional<String> branch, boolean useDefault, List<String> targets, boolean all, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
-        record StashPush(List<String> targets, boolean all, Optional<String> message, boolean includeUntracked, boolean force, Optional<Duration> timeout, boolean json) implements Action {}
+        record Clone(List<String> targets, boolean all, Optional<String> profile, boolean force, Optional<Duration> timeout, int jobs, boolean json) implements Action {}
+        record Fetch(List<String> targets, boolean all, Optional<String> profile, boolean force, Optional<Duration> timeout, int jobs, boolean json) implements Action {}
+        record Pull(List<String> targets, boolean all, Optional<String> profile, boolean force, Optional<Duration> timeout, int jobs, boolean json) implements Action {}
+        record Switch(Optional<String> branch, boolean useDefault, List<String> targets, boolean all, Optional<String> profile, boolean force, Optional<Duration> timeout, int jobs, boolean json) implements Action {}
+        record StashPush(List<String> targets, boolean all, Optional<String> profile, Optional<String> message, boolean includeUntracked, boolean force, Optional<Duration> timeout, int jobs, boolean json) implements Action {}
         record StashList(List<String> targets, boolean all, boolean json) implements Action {}
-        record Cancel(List<String> targets, boolean all, boolean json) implements Action {}
+        record Cancel(List<String> targets, boolean all, Optional<String> profile, int jobs, boolean json) implements Action {}
         record Logs(GitLogsRequest request) implements Action {}
         record Hooks(GitHooksCli.Action action) implements Action {}
     }
@@ -68,9 +68,9 @@ public final class GitCli {
         return switch (sub) {
             case "status" -> parseStatus(rest);
             case "branches" -> parseBranches(rest);
-            case "clone" -> parseBatchOp("clone", rest).map(o -> new Action.Clone(o.targets, o.all, o.force, o.timeout, o.json));
-            case "fetch" -> parseBatchOp("fetch", rest).map(o -> new Action.Fetch(o.targets, o.all, o.force, o.timeout, o.json));
-            case "pull" -> parseBatchOp("pull", rest).map(o -> new Action.Pull(o.targets, o.all, o.force, o.timeout, o.json));
+            case "clone" -> parseBatchOp("clone", rest).map(o -> new Action.Clone(o.targets, o.all, o.profile, o.force, o.timeout, o.jobs, o.json));
+            case "fetch" -> parseBatchOp("fetch", rest).map(o -> new Action.Fetch(o.targets, o.all, o.profile, o.force, o.timeout, o.jobs, o.json));
+            case "pull" -> parseBatchOp("pull", rest).map(o -> new Action.Pull(o.targets, o.all, o.profile, o.force, o.timeout, o.jobs, o.json));
             case "switch" -> parseSwitch(rest);
             case "stash" -> parseStash(rest);
             case "cancel" -> parseCancel(rest);
@@ -111,23 +111,23 @@ public final class GitCli {
                 }
             );
             case Action.Clone c -> executeBatch(
-                runtime.gitShell().flatMap(shell -> shell.cloneRepositories(project, c.targets(), c.all(), c.force(), c.timeout())),
+                runtime.gitShell().flatMap(shell -> shell.cloneRepositories(project, c.targets(), c.all(), c.profile(), c.force(), c.timeout(), c.jobs())),
                 c.json(), runtime
             );
             case Action.Fetch f -> executeBatch(
-                runtime.gitShell().flatMap(shell -> shell.fetch(project, f.targets(), f.all(), f.force(), f.timeout())),
+                runtime.gitShell().flatMap(shell -> shell.fetch(project, f.targets(), f.all(), f.profile(), f.force(), f.timeout(), f.jobs())),
                 f.json(), runtime
             );
             case Action.Pull p -> executeBatch(
-                runtime.gitShell().flatMap(shell -> shell.pull(project, p.targets(), p.all(), p.force(), p.timeout())),
+                runtime.gitShell().flatMap(shell -> shell.pull(project, p.targets(), p.all(), p.profile(), p.force(), p.timeout(), p.jobs())),
                 p.json(), runtime
             );
             case Action.Switch sw -> executeBatch(
-                runtime.gitShell().flatMap(shell -> shell.switchBranch(project, sw.branch(), sw.useDefault(), sw.targets(), sw.all(), sw.force(), sw.timeout())),
+                runtime.gitShell().flatMap(shell -> shell.switchBranch(project, sw.branch(), sw.useDefault(), sw.targets(), sw.all(), sw.profile(), sw.force(), sw.timeout(), sw.jobs())),
                 sw.json(), runtime
             );
             case Action.StashPush sp -> executeBatch(
-                runtime.gitShell().flatMap(shell -> shell.stashPush(project, sp.targets(), sp.all(), sp.message(), sp.includeUntracked(), sp.force(), sp.timeout())),
+                runtime.gitShell().flatMap(shell -> shell.stashPush(project, sp.targets(), sp.all(), sp.profile(), sp.message(), sp.includeUntracked(), sp.force(), sp.timeout(), sp.jobs())),
                 sp.json(), runtime
             );
             case Action.StashList sl -> runtime.handleResult(
@@ -142,7 +142,7 @@ public final class GitCli {
             );
             case Action.Cancel c -> {
                 Result<GitShell.GitCancelReport, procomp.core.common.DomainError> res =
-                    runtime.gitShell().flatMap(shell -> shell.cancel(project, c.targets(), c.all()));
+                    runtime.gitShell().flatMap(shell -> shell.cancel(project, c.targets(), c.all(), c.profile(), c.jobs()));
                 if (res instanceof Result.Err<GitShell.GitCancelReport, procomp.core.common.DomainError>(var err)) {
                     runtime.err().println("Error: " + err.format());
                     yield 1;
@@ -190,42 +190,68 @@ public final class GitCli {
         return report.hasFailures() ? 1 : 0;
     }
 
-    private record BatchOpts(List<String> targets, boolean all, boolean force, Optional<Duration> timeout, boolean json) {}
+    private record BatchOpts(
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs,
+        boolean json
+    ) {}
 
     private static Result<BatchOpts, String> parseBatchOp(String op, List<String> args) {
         List<String> targets = new ArrayList<>();
         boolean all = false;
+        Optional<String> profile = Optional.empty();
         boolean force = false;
         boolean json = false;
         Optional<Duration> timeout = Optional.empty();
+        int jobs = GitShell.DEFAULT_MAX_CONCURRENCY;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            switch (arg) {
-                case "--all" -> all = true;
-                case "--force" -> force = true;
-                case "--json" -> json = true;
-                case "--timeout" -> {
-                    if (i + 1 >= args.size()) {
-                        return Result.err("Option '--timeout' requires a positive integer number of seconds.");
-                    }
-                    Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
-                    if (tRes.isErr()) return tRes.castError();
-                    timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("--force".equals(arg)) {
+                force = true;
+            } else if ("--json".equals(arg)) {
+                json = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes.isErr()) return pRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes.isErr()) return jRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
+            } else if ("--timeout".equals(arg)) {
+                if (i + 1 >= args.size()) {
+                    return Result.err("Option '--timeout' requires a positive integer number of seconds.");
                 }
-                default -> {
-                    if (arg.startsWith("--timeout=")) {
-                        Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
-                        if (tRes.isErr()) return tRes.castError();
-                        timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
-                    } else if (arg.startsWith("-")) {
-                        return Result.err("Unknown option '" + arg + "' for 'git " + op + "'.");
-                    } else {
-                        targets.add(arg);
-                    }
-                }
+                Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("--timeout=")) {
+                Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("-")) {
+                return Result.err("Unknown option '" + arg + "' for 'git " + op + "'.");
+            } else {
+                targets.add(arg);
             }
         }
-        return Result.ok(new BatchOpts(targets, all, force, timeout, json));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'git " + op + "'.");
+        }
+        if (profile.isPresent() && !targets.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit targets for 'git " + op + "'.");
+        }
+        return Result.ok(new BatchOpts(targets, all, profile, force, timeout, jobs, json));
     }
 
     private static Result<Action, String> parseStatus(List<String> args) {
@@ -293,38 +319,51 @@ public final class GitCli {
         boolean useDefault = false;
         List<String> targets = new ArrayList<>();
         boolean all = false;
+        Optional<String> profile = Optional.empty();
         boolean force = false;
         boolean json = false;
         Optional<Duration> timeout = Optional.empty();
+        int jobs = GitShell.DEFAULT_MAX_CONCURRENCY;
 
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            switch (arg) {
-                case "--default" -> useDefault = true;
-                case "--all" -> all = true;
-                case "--force" -> force = true;
-                case "--json" -> json = true;
-                case "--timeout" -> {
-                    if (i + 1 >= args.size()) {
-                        return Result.err("Option '--timeout' requires a positive integer number of seconds.");
-                    }
-                    Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
-                    if (tRes.isErr()) return tRes.castError();
-                    timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            if ("--default".equals(arg)) {
+                useDefault = true;
+            } else if ("--all".equals(arg)) {
+                all = true;
+            } else if ("--force".equals(arg)) {
+                force = true;
+            } else if ("--json".equals(arg)) {
+                json = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes.isErr()) return pRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes.isErr()) return jRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
+            } else if ("--timeout".equals(arg)) {
+                if (i + 1 >= args.size()) {
+                    return Result.err("Option '--timeout' requires a positive integer number of seconds.");
                 }
-                default -> {
-                    if (arg.startsWith("--timeout=")) {
-                        Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
-                        if (tRes.isErr()) return tRes.castError();
-                        timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
-                    } else if (arg.startsWith("-")) {
-                        return Result.err("Unknown option '" + arg + "' for 'git switch'.");
-                    } else if (!useDefault && branch.isEmpty()) {
-                        branch = Optional.of(arg);
-                    } else {
-                        targets.add(arg);
-                    }
-                }
+                Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("--timeout=")) {
+                Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("-")) {
+                return Result.err("Unknown option '" + arg + "' for 'git switch'.");
+            } else if (!useDefault && branch.isEmpty()) {
+                branch = Optional.of(arg);
+            } else {
+                targets.add(arg);
             }
         }
         if (useDefault && branch.isPresent()) {
@@ -333,7 +372,13 @@ public final class GitCli {
         if (!useDefault && branch.isEmpty()) {
             return Result.err("Missing required <branch> or --default. Usage: procomp git switch <branch|--default> [target...]");
         }
-        return Result.ok(new Action.Switch(branch, useDefault, targets, all, force, timeout, json));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'git switch'.");
+        }
+        if (profile.isPresent() && !targets.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit targets for 'git switch'.");
+        }
+        return Result.ok(new Action.Switch(branch, useDefault, targets, all, profile, force, timeout, jobs, json));
     }
 
     private static Result<Action, String> parseStash(List<String> args) {
@@ -360,66 +405,104 @@ public final class GitCli {
         int startIdx = (!args.isEmpty() && "push".equals(args.get(0))) ? 1 : 0;
         List<String> targets = new ArrayList<>();
         boolean all = false;
+        Optional<String> profile = Optional.empty();
         boolean includeUntracked = false;
         boolean force = false;
         boolean json = false;
         Optional<String> message = Optional.empty();
         Optional<Duration> timeout = Optional.empty();
+        int jobs = GitShell.DEFAULT_MAX_CONCURRENCY;
 
         for (int i = startIdx; i < args.size(); i++) {
             String arg = args.get(i);
-            switch (arg) {
-                case "--all" -> all = true;
-                case "-u", "--include-untracked" -> includeUntracked = true;
-                case "--force" -> force = true;
-                case "--json" -> json = true;
-                case "-m", "--message" -> {
-                    if (i + 1 >= args.size()) {
-                        return Result.err("Option '" + arg + "' requires a message.");
-                    }
-                    message = Optional.of(args.get(++i));
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("-u".equals(arg) || "--include-untracked".equals(arg)) {
+                includeUntracked = true;
+            } else if ("--force".equals(arg)) {
+                force = true;
+            } else if ("--json".equals(arg)) {
+                json = true;
+            } else if ("-m".equals(arg) || "--message".equals(arg)) {
+                if (i + 1 >= args.size()) {
+                    return Result.err("Option '" + arg + "' requires a message.");
                 }
-                case "--timeout" -> {
-                    if (i + 1 >= args.size()) {
-                        return Result.err("Option '--timeout' requires a positive integer number of seconds.");
-                    }
-                    Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
-                    if (tRes.isErr()) return tRes.castError();
-                    timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+                message = Optional.of(args.get(++i));
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes.isErr()) return pRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes.isErr()) return jRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
+            } else if ("--timeout".equals(arg)) {
+                if (i + 1 >= args.size()) {
+                    return Result.err("Option '--timeout' requires a positive integer number of seconds.");
                 }
-                default -> {
-                    if (arg.startsWith("--timeout=")) {
-                        Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
-                        if (tRes.isErr()) return tRes.castError();
-                        timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
-                    } else if (arg.startsWith("-")) {
-                        return Result.err("Unknown option '" + arg + "' for 'git stash'.");
-                    } else {
-                        targets.add(arg);
-                    }
-                }
+                Result<Duration, String> tRes = parsePositiveSeconds(args.get(++i));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("--timeout=")) {
+                Result<Duration, String> tRes = parsePositiveSeconds(arg.substring("--timeout=".length()));
+                if (tRes.isErr()) return tRes.castError();
+                timeout = Optional.of(((Result.Ok<Duration, String>) tRes).value());
+            } else if (arg.startsWith("-")) {
+                return Result.err("Unknown option '" + arg + "' for 'git stash'.");
+            } else {
+                targets.add(arg);
             }
         }
-        return Result.ok(new Action.StashPush(targets, all, message, includeUntracked, force, timeout, json));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'git stash'.");
+        }
+        if (profile.isPresent() && !targets.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit targets for 'git stash'.");
+        }
+        return Result.ok(new Action.StashPush(targets, all, profile, message, includeUntracked, force, timeout, jobs, json));
     }
 
     private static Result<Action, String> parseCancel(List<String> args) {
         List<String> targets = new ArrayList<>();
         boolean all = false;
+        Optional<String> profile = Optional.empty();
+        int jobs = GitShell.DEFAULT_MAX_CONCURRENCY;
         boolean json = false;
-        for (String arg : args) {
-            switch (arg) {
-                case "--all" -> all = true;
-                case "--json" -> json = true;
-                default -> {
-                    if (arg.startsWith("-")) {
-                        return Result.err("Unknown option '" + arg + "' for 'git cancel'.");
-                    }
-                    targets.add(arg);
-                }
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("--json".equals(arg)) {
+                json = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes.isErr()) return pRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes.isErr()) return jRes.castError();
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
+            } else if (arg.startsWith("-")) {
+                return Result.err("Unknown option '" + arg + "' for 'git cancel'.");
+            } else {
+                targets.add(arg);
             }
         }
-        return Result.ok(new Action.Cancel(targets, all, json));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'git cancel'.");
+        }
+        if (profile.isPresent() && !targets.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit targets for 'git cancel'.");
+        }
+        return Result.ok(new Action.Cancel(targets, all, profile, jobs, json));
     }
 
     private static Result<Action, String> parseLogs(List<String> args) {

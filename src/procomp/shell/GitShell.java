@@ -41,11 +41,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 
 /**
  * Modality-agnostic orchestrator for {@code Repository} Git observation, branch/stash listing,
@@ -54,7 +49,7 @@ import java.util.concurrent.Semaphore;
 public final class GitShell {
 
     public static final Duration DEFAULT_CANCEL_GRACEFUL_TIMEOUT = Duration.ofSeconds(10);
-    private static final int MAX_CONCURRENT_GIT_OPS = 6;
+    public static final int DEFAULT_MAX_CONCURRENCY = 6;
     private static final Map<String, String> NON_INTERACTIVE_GIT_ENV = Map.of("GIT_TERMINAL_PROMPT", "0");
 
     private final StateStore stateStore;
@@ -197,15 +192,26 @@ public final class GitShell {
      * executed with bounded parallelism on virtual threads for {@link StatusShell}.
      */
     public Result<Map<Path, RepositoryStatusRow>, DomainError> snapshotRepositories(Project project) {
+        return snapshotRepositories(project, project.repositories());
+    }
+
+    /**
+     * Zero-network local snapshot of the supplied {@code Repository} subset for scoped {@link StatusShell} refreshes.
+     */
+    public Result<Map<Path, RepositoryStatusRow>, DomainError> snapshotRepositories(
+        Project project,
+        List<RepositoryRef> repos
+    ) {
         Objects.requireNonNull(project, "project must not be null");
-        List<RepositoryRef> repos = project.repositories();
+        Objects.requireNonNull(repos, "repos must not be null");
         if (repos.isEmpty()) {
             return Result.ok(Map.of());
         }
         Instant now = clock.now();
         Map<Path, List<String>> servicesByRepo = servicesByRepository(project);
-        List<Result<RepositoryStatusRow, DomainError>> results = runBoundedParallel(
+        List<Result<RepositoryStatusRow, DomainError>> results = ParallelBatch.run(
             repos,
+            DEFAULT_MAX_CONCURRENCY,
             repo -> observeRepositoryRow(project, repo, servicesByRepo.getOrDefault(repo.root(), List.of()), now)
         );
         Map<Path, RepositoryStatusRow> map = new LinkedHashMap<>();
@@ -258,8 +264,9 @@ public final class GitShell {
         Instant now = clock.now();
         Map<Path, List<String>> servicesByRepo = servicesByRepository(project);
 
-        List<Result<RepositoryStatusRow, DomainError>> rowResults = runBoundedParallel(
+        List<Result<RepositoryStatusRow, DomainError>> rowResults = ParallelBatch.run(
             repos,
+            DEFAULT_MAX_CONCURRENCY,
             repo -> observeRepositoryRow(project, repo, servicesByRepo.getOrDefault(repo.root(), List.of()), now)
         );
         List<RepositoryStatusRow> rows = new ArrayList<>(rowResults.size());
@@ -336,7 +343,19 @@ public final class GitShell {
     public Result<GitBatchReport, DomainError> cloneRepositories(
         Project project, List<String> targets, boolean all, boolean force, Optional<Duration> timeout
     ) {
-        return runBatch(project, targets, all, GitOperation.CLONE, true, repo -> {
+        return cloneRepositories(project, targets, all, Optional.empty(), force, timeout, DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitBatchReport, DomainError> cloneRepositories(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.CLONE, jobs, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -350,7 +369,19 @@ public final class GitShell {
     public Result<GitBatchReport, DomainError> fetch(
         Project project, List<String> targets, boolean all, boolean force, Optional<Duration> timeout
     ) {
-        return runBatch(project, targets, all, GitOperation.FETCH, true, repo -> {
+        return fetch(project, targets, all, Optional.empty(), force, timeout, DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitBatchReport, DomainError> fetch(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.FETCH, jobs, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -364,7 +395,19 @@ public final class GitShell {
     public Result<GitBatchReport, DomainError> pull(
         Project project, List<String> targets, boolean all, boolean force, Optional<Duration> timeout
     ) {
-        return runBatch(project, targets, all, GitOperation.PULL, true, repo -> {
+        return pull(project, targets, all, Optional.empty(), force, timeout, DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitBatchReport, DomainError> pull(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.PULL, jobs, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -384,13 +427,27 @@ public final class GitShell {
         boolean force,
         Optional<Duration> timeout
     ) {
+        return switchBranch(project, branch, useDefault, targets, all, Optional.empty(), force, timeout, DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitBatchReport, DomainError> switchBranch(
+        Project project,
+        Optional<String> branch,
+        boolean useDefault,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs
+    ) {
         if (useDefault == branch.isPresent()) {
             return Result.err(DomainError.of(
                 "GIT_INVALID_ARGUMENTS",
                 "Specify either a branch name or --default for 'git switch'"
             ));
         }
-        return runBatch(project, targets, all, GitOperation.SWITCH, false, repo -> {
+        return runBatch(project, targets, all, profile, GitOperation.SWITCH, jobs, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -437,7 +494,21 @@ public final class GitShell {
         boolean force,
         Optional<Duration> timeout
     ) {
-        return runBatch(project, targets, all, GitOperation.STASH, false, repo -> {
+        return stashPush(project, targets, all, Optional.empty(), message, includeUntracked, force, timeout, DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitBatchReport, DomainError> stashPush(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        Optional<String> message,
+        boolean includeUntracked,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.STASH, jobs, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -449,59 +520,66 @@ public final class GitShell {
     }
 
     public Result<GitCancelReport, DomainError> cancel(Project project, List<String> targets, boolean all) {
+        return cancel(project, targets, all, Optional.empty(), DEFAULT_MAX_CONCURRENCY);
+    }
+
+    public Result<GitCancelReport, DomainError> cancel(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        int jobs
+    ) {
         Objects.requireNonNull(project, "project must not be null");
-        Result<List<RepositoryRef>, DomainError> reposRes = targets.isEmpty()
-            ? resolveDefaultRepositories(project, all)
-            : resolveNamedTargets(project, targets);
+        Result<List<RepositoryRef>, DomainError> reposRes = resolveBatchRepositories(project, targets, all, profile);
         if (reposRes.isErr()) {
             return reposRes.castError();
         }
-        List<CancelOutcome> outcomes = new ArrayList<>();
-        for (RepositoryRef repo : okVal(reposRes)) {
-            Result<Optional<GitRunRecord>, DomainError> readRes = stateStore.readGitRun(project.name(), repo.name());
-            if (readRes.isErr()) {
-                outcomes.add(new CancelOutcome.Failed(repo, errVal(readRes)));
-                continue;
-            }
-            Optional<GitRunRecord> latest = okVal(readRes);
-            boolean alive = latest.isPresent()
-                && latest.get().status() == GitRunStatus.RUNNING
-                && processRunner.isAlive(latest.get().pid());
-            GitCancelPlan plan = GitEngine.planCancel(repo, latest, alive);
-            switch (plan) {
-                case GitCancelPlan.NoActiveRun(_, Optional<GitRunRecord> prev) ->
-                    outcomes.add(new CancelOutcome.NoActiveRun(repo, prev));
-                case GitCancelPlan.RejectUnknown(_, GitRunRecord.Running unknownRecord) ->
-                    outcomes.add(new CancelOutcome.Failed(repo, DomainError.of(
-                        "GIT_RUN_UNKNOWN_STATE",
-                        "Repository '" + repo.name() + "' has an UNKNOWN Git Run (dead PID " + unknownRecord.pid() + ")",
-                        Map.of("repository", repo.name(), "pid", String.valueOf(unknownRecord.pid()))
-                    )));
-                case GitCancelPlan.Terminate(_, long pid, GitRunRecord.Running running) -> {
-                    Result<Unit, DomainError> stopRes = processRunner.stopTree(pid, DEFAULT_CANCEL_GRACEFUL_TIMEOUT);
-                    if (stopRes.isErr()) {
-                        outcomes.add(new CancelOutcome.Failed(repo, errVal(stopRes)));
-                        continue;
-                    }
-                    GitRunRecord cancelled = running.failed(
-                        clock.now(),
-                        Optional.empty(),
-                        "Cancelled by user"
-                    );
-                    Result<Unit, DomainError> writeRes = stateStore.writeGitRun(project.name(), repo.name(), cancelled);
-                    if (writeRes.isErr()) {
-                        outcomes.add(new CancelOutcome.Failed(repo, errVal(writeRes)));
-                        continue;
-                    }
-                    observer.onEvent(new ProgressEvent.StatusMessage(
-                        "git:" + repo.name(),
-                        "Cancelled Git Run (" + running.operation().cliName() + ", PID " + pid + ")"
-                    ));
-                    outcomes.add(new CancelOutcome.Cancelled(repo, cancelled));
-                }
-            }
-        }
+        List<RepositoryRef> repos = okVal(reposRes);
+        List<CancelOutcome> outcomes = ParallelBatch.run(repos, jobs, repo -> cancelSingleRepository(project, repo));
         return Result.ok(new GitCancelReport(outcomes));
+    }
+
+    private CancelOutcome cancelSingleRepository(Project project, RepositoryRef repo) {
+        Result<Optional<GitRunRecord>, DomainError> readRes = stateStore.readGitRun(project.name(), repo.name());
+        if (readRes.isErr()) {
+            return new CancelOutcome.Failed(repo, errVal(readRes));
+        }
+        Optional<GitRunRecord> latest = okVal(readRes);
+        boolean alive = latest.isPresent()
+            && latest.get().status() == GitRunStatus.RUNNING
+            && processRunner.isAlive(latest.get().pid());
+        GitCancelPlan plan = GitEngine.planCancel(repo, latest, alive);
+        return switch (plan) {
+            case GitCancelPlan.NoActiveRun(_, Optional<GitRunRecord> prev) ->
+                new CancelOutcome.NoActiveRun(repo, prev);
+            case GitCancelPlan.RejectUnknown(_, GitRunRecord.Running unknownRecord) ->
+                new CancelOutcome.Failed(repo, DomainError.of(
+                    "GIT_RUN_UNKNOWN_STATE",
+                    "Repository '" + repo.name() + "' has an UNKNOWN Git Run (dead PID " + unknownRecord.pid() + ")",
+                    Map.of("repository", repo.name(), "pid", String.valueOf(unknownRecord.pid()))
+                ));
+            case GitCancelPlan.Terminate(_, long pid, GitRunRecord.Running running) -> {
+                Result<Unit, DomainError> stopRes = processRunner.stopTree(pid, DEFAULT_CANCEL_GRACEFUL_TIMEOUT);
+                if (stopRes.isErr()) {
+                    yield new CancelOutcome.Failed(repo, errVal(stopRes));
+                }
+                GitRunRecord cancelled = running.failed(
+                    clock.now(),
+                    Optional.empty(),
+                    "Cancelled by user"
+                );
+                Result<Unit, DomainError> writeRes = stateStore.writeGitRun(project.name(), repo.name(), cancelled);
+                if (writeRes.isErr()) {
+                    yield new CancelOutcome.Failed(repo, errVal(writeRes));
+                }
+                observer.onEvent(new ProgressEvent.StatusMessage(
+                    "git:" + repo.name(),
+                    "Cancelled Git Run (" + running.operation().cliName() + ", PID " + pid + ")"
+                ));
+                yield new CancelOutcome.Cancelled(repo, cancelled);
+            }
+        };
     }
 
     /**
@@ -551,18 +629,60 @@ public final class GitShell {
         return map;
     }
 
+    /**
+     * Resolves target {@code Repository} list for explicit targets, {@code --profile}, {@code --all},
+     * or default {@code LOCAL} slice in deterministic {@code Project} order.
+     */
+    public Result<List<RepositoryRef>, DomainError> resolveBatchRepositories(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile
+    ) {
+        Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(targets, "targets must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
+
+        Result<Unit, DomainError> valid = TargetScope.validateSelectors("git", targets, all, profile, false);
+        if (valid.isErr()) {
+            return valid.castError();
+        }
+        if (profile.isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes = TargetScope.resolveProfileServices(project, profile.get());
+            if (profRes.isErr()) {
+                return profRes.castError();
+            }
+            Set<Path> roots = new LinkedHashSet<>();
+            for (ServiceDefinition svc : okVal(profRes)) {
+                svc.repository().ifPresent(r -> roots.add(r.root()));
+            }
+            List<RepositoryRef> ordered = new ArrayList<>(roots.size());
+            for (RepositoryRef ref : project.repositories()) {
+                if (roots.contains(ref.root())) {
+                    ordered.add(ref);
+                }
+            }
+            return Result.ok(List.copyOf(ordered));
+        }
+        return targets.isEmpty()
+            ? resolveDefaultRepositories(project, all)
+            : resolveNamedTargets(project, targets);
+    }
+
     private Result<GitBatchReport, DomainError> runBatch(
         Project project,
         List<String> targets,
         boolean all,
+        Optional<String> profile,
         GitOperation operation,
-        boolean parallel,
+        int jobs,
         java.util.function.Function<RepositoryRef, GitRepoOutcome> executorFn
     ) {
         Objects.requireNonNull(project, "project must not be null");
-        Result<List<RepositoryRef>, DomainError> reposRes = targets.isEmpty()
-            ? resolveDefaultRepositories(project, all)
-            : resolveNamedTargets(project, targets);
+        if (jobs < 1) {
+            return Result.err(DomainError.of("INVALID_JOBS", "Concurrency limit must be >= 1"));
+        }
+        Result<List<RepositoryRef>, DomainError> reposRes = resolveBatchRepositories(project, targets, all, profile);
         if (reposRes.isErr()) {
             return reposRes.castError();
         }
@@ -571,13 +691,10 @@ public final class GitShell {
             return Result.ok(new GitBatchReport(operation, List.of()));
         }
         List<GitRepoOutcome> outcomes;
-        if (parallel && repos.size() > 1) {
-            outcomes = runBoundedParallel(repos, executorFn);
-        } else {
-            outcomes = new ArrayList<>(repos.size());
-            for (RepositoryRef repo : repos) {
-                outcomes.add(executorFn.apply(repo));
-            }
+        try {
+            outcomes = ParallelBatch.run(repos, jobs, executorFn);
+        } catch (ParallelBatch.BatchInterruptedException e) {
+            return Result.err(DomainError.of("GIT_COMMAND_INTERRUPTED", "Interrupted during parallel Git operation"));
         }
         return Result.ok(new GitBatchReport(operation, outcomes));
     }
@@ -778,47 +895,6 @@ public final class GitShell {
 
     private static Duration effectiveTimeout(Project project, Optional<Duration> override) {
         return override.orElse(Duration.ofSeconds(project.repositorySettings().timeoutSeconds()));
-    }
-
-    private static <T, R> List<R> runBoundedParallel(List<T> items, java.util.function.Function<T, R> fn) {
-        if (items.size() <= 1) {
-            List<R> out = new ArrayList<>(items.size());
-            for (T item : items) {
-                out.add(fn.apply(item));
-            }
-            return out;
-        }
-        Semaphore permits = new Semaphore(MAX_CONCURRENT_GIT_OPS);
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<R>> futures = new ArrayList<>(items.size());
-            for (T item : items) {
-                futures.add(executor.submit(() -> {
-                    permits.acquire();
-                    try {
-                        return fn.apply(item);
-                    } finally {
-                        permits.release();
-                    }
-                }));
-            }
-            List<R> results = new ArrayList<>(items.size());
-            for (Future<R> future : futures) {
-                results.add(future.get());
-            }
-            return results;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted during parallel Git operation", e);
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException re) {
-                throw re;
-            }
-            if (cause instanceof Error err) {
-                throw err;
-            }
-            throw new IllegalStateException("Unexpected checked exception in parallel Git operation", cause);
-        }
     }
 
     private static <T> T okVal(Result<T, DomainError> res) {

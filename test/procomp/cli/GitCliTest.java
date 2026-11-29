@@ -97,4 +97,16 @@ public final class GitCliTest {
         Assert.assertEquals(2, rcCreate, "git switch -c rejected with exit 2");
         Assert.assertTrue(errBuf.toString().contains("Unknown option '-c'"), "rejects -c");
     }
+
+    public static void testParseProfileAndJobsOptions() {
+        var fetch = Assert.assertOk(GitCli.parse(List.of("fetch", "--profile", "core", "-j", "3")), "git fetch --profile -j");
+        Assert.assertTrue(fetch instanceof GitCli.Action.Fetch f && f.profile().equals(Optional.of("core")) && f.jobs() == 3, "fetch opts");
+
+        var pull = Assert.assertOk(GitCli.parse(List.of("pull", "--all", "--jobs=4")), "git pull --all --jobs=4");
+        Assert.assertTrue(pull instanceof GitCli.Action.Pull p && p.all() && p.jobs() == 4, "pull opts");
+
+        Assert.assertErr(GitCli.parse(List.of("fetch", "--all", "--profile", "core")), "all+profile rejected");
+        Assert.assertErr(GitCli.parse(List.of("fetch", "--profile", "core", "orders")), "profile+target rejected");
+        Assert.assertErr(GitCli.parse(List.of("fetch", "--jobs", "0")), "jobs 0 rejected");
+    }
 }

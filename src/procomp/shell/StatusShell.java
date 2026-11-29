@@ -203,18 +203,46 @@ public final class StatusShell {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
+    public enum StatusScope {
+        ALL,
+        LOCAL
+    }
+
     /**
      * Collects a read-only snapshot of the Project's Routing Table, per-Service Process Discovery,
      * and Gateway status/drift (cleanly representing an unconfigured Gateway without error).
      */
     public Result<EstateStatus, DomainError> status(Project project) {
+        return status(project, StatusScope.ALL);
+    }
+
+    /**
+     * Collects a read-only snapshot scoped to either {@link StatusScope#ALL} Services or only
+     * {@link StatusScope#LOCAL}-routed Services (skipping Discovery/Git work for REMOTE Services).
+     */
+    public Result<EstateStatus, DomainError> status(Project project, StatusScope scope) {
         Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(scope, "scope must not be null");
 
         Result<RoutingTable, DomainError> routingRes = routingShell.showRoutes(project);
         if (routingRes instanceof Result.Err<RoutingTable, DomainError>(DomainError err)) {
             return Result.err(err);
         }
         RoutingTable routing = ((Result.Ok<RoutingTable, DomainError>) routingRes).value();
+
+        List<ServiceDefinition> allServices = List.copyOf(project.services().values());
+        List<ServiceDefinition> serviceList;
+        if (scope == StatusScope.LOCAL) {
+            List<ServiceDefinition> localOnly = new ArrayList<>();
+            for (ServiceDefinition svc : allServices) {
+                if (routing.routeOf(svc.name()).orElse(Route.REMOTE) == Route.LOCAL) {
+                    localOnly.add(svc);
+                }
+            }
+            serviceList = List.copyOf(localOnly);
+        } else {
+            serviceList = allServices;
+        }
 
         // Causal snapshot ordering: read Managed Process records BEFORE scanning OS ports,
         // and only scan ports for Services with no managed record, preventing stop-vs-status CONFLICT races.
@@ -226,7 +254,6 @@ public final class StatusShell {
         Map<String, Optional<ManagedProcessRecord>> managedRecords =
             ((Result.Ok<Map<String, Optional<ManagedProcessRecord>>, DomainError>) managedRes).value();
 
-        List<ServiceDefinition> serviceList = List.copyOf(project.services().values());
         List<ServiceDefinition> unmanagedServices = new ArrayList<>();
         for (ServiceDefinition service : serviceList) {
             if (managedRecords.getOrDefault(service.name(), Optional.empty()).isEmpty()) {
@@ -234,22 +261,63 @@ public final class StatusShell {
             }
         }
 
-        Result<Map<Integer, PortBinding>, DomainError> portSnapRes =
-            processShell.snapshotServicePorts(project, unmanagedServices);
-        if (portSnapRes.isErr()) {
-            return portSnapRes.castError();
-        }
-        Map<Integer, PortBinding> portSnapshot = ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
-        Map<Long, Long> rssSnapshot = processShell.snapshotRssBytes();
-
-        Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot = Map.of();
-        if (gitShell.isPresent()) {
-            Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError> repoSnapRes =
-                gitShell.get().snapshotRepositories(project);
-            if (repoSnapRes.isErr()) {
-                return repoSnapRes.castError();
+        List<procomp.core.project.RepositoryRef> scopedRepos;
+        if (scope == StatusScope.LOCAL) {
+            java.util.Set<java.nio.file.Path> seenRoots = new java.util.LinkedHashSet<>();
+            List<procomp.core.project.RepositoryRef> localRepos = new ArrayList<>();
+            for (ServiceDefinition svc : serviceList) {
+                if (svc.repository().isPresent() && seenRoots.add(svc.repository().get().root())) {
+                    localRepos.add(svc.repository().get());
+                }
             }
-            repoSnapshot = ((Result.Ok<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError>) repoSnapRes).value();
+            scopedRepos = List.copyOf(localRepos);
+        } else {
+            scopedRepos = project.repositories();
+        }
+
+        // Overlap independent OS/Git snapshots concurrently on virtual threads
+        Map<Integer, PortBinding> portSnapshot;
+        Map<Long, Long> rssSnapshot;
+        Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot;
+        try (ExecutorService snapExec = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Result<Map<Integer, PortBinding>, DomainError>> portFuture =
+                snapExec.submit(() -> processShell.snapshotServicePorts(project, unmanagedServices));
+            Future<Map<Long, Long>> rssFuture =
+                snapExec.submit(processShell::snapshotRssBytes);
+            Optional<Future<Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError>>> repoFuture =
+                gitShell.map(gs -> snapExec.submit(() -> gs.snapshotRepositories(project, scopedRepos)));
+
+            Result<Map<Integer, PortBinding>, DomainError> portSnapRes = portFuture.get();
+            if (portSnapRes.isErr()) {
+                return portSnapRes.castError();
+            }
+            portSnapshot = ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
+            rssSnapshot = rssFuture.get();
+            if (repoFuture.isPresent()) {
+                Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError> repoSnapRes =
+                    repoFuture.get().get();
+                if (repoSnapRes.isErr()) {
+                    return repoSnapRes.castError();
+                }
+                repoSnapshot = ((Result.Ok<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError>) repoSnapRes).value();
+            } else {
+                repoSnapshot = Map.of();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Result.err(DomainError.of("STATUS_INTERRUPTED", "Interrupted while collecting snapshots"));
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            if (cause instanceof Error err) {
+                throw err;
+            }
+            return Result.err(DomainError.of(
+                "STATUS_ERROR",
+                "Failed to collect snapshots: " + (cause != null ? cause.getMessage() : e.getMessage())
+            ));
         }
         final Map<java.nio.file.Path, GitShell.RepositoryStatusRow> finalRepoSnapshot = repoSnapshot;
 

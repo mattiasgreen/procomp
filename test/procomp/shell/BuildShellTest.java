@@ -5,7 +5,6 @@ import procomp.core.build.BuildDisplayState;
 import procomp.core.build.BuildRunRecord;
 import procomp.core.build.BuildStatus;
 import procomp.core.build.ObservedBuildRun;
-import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.project.Project;
 import procomp.core.project.ProjectResolver;
@@ -105,7 +104,7 @@ public final class BuildShellTest {
         );
     }
 
-    public static void testBareBuildTargetsLocalServicesWithBuilderAndFailsFast() {
+    public static void testBareBuildTargetsLocalServicesWithBuilderAndContinuesOnError() {
         Project project = sampleProject();
         InMemoryStateStore store = new InMemoryStateStore();
         FakeClock clock = new FakeClock(T0);
@@ -121,15 +120,21 @@ public final class BuildShellTest {
         Assert.assertOk(routingShell.updateRoutes(project, List.of("orders", "billing", "static-app"), Route.LOCAL), "route local");
 
         BuildShell shell = new BuildShell(store, runner, files, clock, ProgressObserver.noop());
-        DomainError err = Assert.assertErr(
+        BuildResult result = Assert.assertOk(
             shell.build(project, new BuildRequest(List.of(), false, Optional.empty())),
-            "bare build must fail fast when orders fails"
+            "bare build returns per-service outcomes and failures"
         );
-        Assert.assertEquals("BUILD_FAILED", err.code(), "BUILD_FAILED code");
-        Assert.assertEquals(1, runner.spawnedRequests().size(), "must not start billing after orders failed");
+        Assert.assertTrue(result.hasFailures(), "hasFailures must be true when orders fails");
+        Assert.assertEquals(1, result.failures().size(), "one build failure (orders)");
+        Assert.assertEquals("BUILD_FAILED", result.failures().get(0).error().code(), "BUILD_FAILED code");
+        Assert.assertEquals(1, result.outcomes().size(), "billing still succeeded (continue-on-error)");
+        Assert.assertEquals("billing", result.outcomes().get(0).service(), "billing succeeded");
+        Assert.assertEquals(2, runner.spawnedRequests().size(), "both orders and billing ran");
 
         ObservedBuildRun ordersObs = Assert.assertOk(shell.inspectBuild(project, "orders"), "inspect orders");
         Assert.assertEquals(BuildDisplayState.FAILED, ordersObs.displayState(), "orders FAILED");
+        ObservedBuildRun billingObs = Assert.assertOk(shell.inspectBuild(project, "billing"), "inspect billing");
+        Assert.assertEquals(BuildDisplayState.SUCCEEDED, billingObs.displayState(), "billing SUCCEEDED");
         ObservedBuildRun staticObs = Assert.assertOk(shell.inspectBuild(project, "static-app"), "inspect static-app");
         Assert.assertEquals(BuildDisplayState.NO_BUILDER, staticObs.displayState(), "static-app NO_BUILDER");
     }
@@ -153,12 +158,13 @@ public final class BuildShellTest {
         ObservedBuildRun unknownObs = Assert.assertOk(shell.inspectBuild(project, "orders"), "inspect unknown");
         Assert.assertEquals(BuildDisplayState.UNKNOWN, unknownObs.displayState(), "display state UNKNOWN");
 
-        // Without --force -> refused
-        DomainError unknownErr = Assert.assertErr(
+        // Without --force -> recorded as failure
+        BuildResult unknownRes = Assert.assertOk(
             shell.build(project, new BuildRequest(List.of("orders"), false, Optional.empty())),
             "must refuse without --force"
         );
-        Assert.assertEquals("BUILD_RUN_UNKNOWN", unknownErr.code(), "BUILD_RUN_UNKNOWN code");
+        Assert.assertTrue(unknownRes.hasFailures(), "unknown state failure");
+        Assert.assertEquals("BUILD_RUN_UNKNOWN", unknownRes.failures().get(0).error().code(), "BUILD_RUN_UNKNOWN code");
 
         // Cancel clears UNKNOWN to FAILED
         CancelResult cancelled = Assert.assertOk(shell.cancel(project, "orders"), "cancel unknown");
@@ -166,12 +172,50 @@ public final class BuildShellTest {
 
         // Timeout stops tree and persists FAILED
         runner.onAttachedExit(_ -> ExitOutcome.TimedOut.INSTANCE);
-        DomainError timeoutErr = Assert.assertErr(
+        BuildResult timeoutRes = Assert.assertOk(
             shell.build(project, new BuildRequest(List.of("orders"), false, Optional.of(Duration.ofSeconds(5)))),
             "must time out"
         );
-        Assert.assertEquals("BUILD_TIMED_OUT", timeoutErr.code(), "BUILD_TIMED_OUT code");
+        Assert.assertTrue(timeoutRes.hasFailures(), "timeout failure");
+        Assert.assertEquals("BUILD_TIMED_OUT", timeoutRes.failures().get(0).error().code(), "BUILD_TIMED_OUT code");
         Assert.assertEquals(1, runner.stoppedPids().size(), "stopTree called on timeout");
+    }
+
+    public static void testBuildAllAndBareCancelBatch() {
+        Project project = sampleProject();
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        FakeProcessRunner runner = new FakeProcessRunner(clock).onAttachedExit(_ -> new ExitOutcome.Exited(0));
+        FakeProjectFiles files = new FakeProjectFiles();
+
+        BuildShell shell = new BuildShell(store, runner, files, clock, ProgressObserver.noop());
+        // Nothing routed LOCAL, but --all builds orders and billing (skips static-app with no builder)
+        BuildResult allRes = Assert.assertOk(
+            shell.build(project, new BuildRequest(List.of(), true, Optional.empty(), false, Optional.empty(), 2)),
+            "build --all"
+        );
+        Assert.assertEquals(2, allRes.outcomes().size(), "two buildable services");
+        Assert.assertEquals(List.of("orders", "billing"), allRes.outcomes().stream().map(o -> o.service()).toList(), "order preserved");
+
+        // Seed one UNKNOWN run and verify bare cancelBatch(all=true) clears it
+        Path out = store.logPath(project.name(), ProcessKey.build("orders"), false);
+        Path errLog = store.logPath(project.name(), ProcessKey.build("orders"), true);
+        Assert.assertOk(
+            store.writeBuildRun(project.name(), "orders", new BuildRunRecord.Running(999L, T0, List.of("./gradlew"), out, errLog)),
+            "seed unknown"
+        );
+        List<CancelResult> bareRunning = Assert.assertOk(
+            shell.cancelBatch(project, List.of(), false, Optional.empty()),
+            "bare cancel skips UNKNOWN"
+        );
+        Assert.assertEquals(0, bareRunning.size(), "no RUNNING builds");
+
+        List<CancelResult> cancelAll = Assert.assertOk(
+            shell.cancelBatch(project, List.of(), true, Optional.empty()),
+            "cancel --all clears UNKNOWN"
+        );
+        Assert.assertEquals(1, cancelAll.size(), "cleared one UNKNOWN build");
+        Assert.assertEquals(CancelDisposition.CLEARED_UNKNOWN, cancelAll.get(0).disposition(), "CLEARED_UNKNOWN");
     }
 
     public static void testStatusShellIncludesArtifactPresentAndBuildStates() {

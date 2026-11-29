@@ -79,8 +79,9 @@ function parseJsonSafe(raw) {
   }
 }
 
-export function fetchStatus() {
-  return requestJson('/api/status');
+export function fetchStatus({ scope = 'all' } = {}) {
+  const qs = scope === 'local' ? '?scope=local' : '';
+  return requestJson(`/api/status${qs}`);
 }
 
 export function fetchInspect(serviceName) {
@@ -135,9 +136,27 @@ export function buildService(serviceName, { force = false } = {}) {
   });
 }
 
+export function buildServices(services = [], { all = false, profile = null, force = false } = {}) {
+  const payload = { services, all, force };
+  if (profile) {
+    payload.profile = profile;
+  }
+  return requestJson('/api/builds/start', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function cancelBuild(serviceName) {
   return requestJson(`/api/services/${encodeURIComponent(serviceName)}/build/cancel`, {
     method: 'POST',
+  });
+}
+
+export function cancelBuilds(services = [], { all = false } = {}) {
+  return requestJson('/api/builds/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ services, all }),
   });
 }
 
@@ -145,24 +164,24 @@ export function fetchGitBranches(target) {
   return requestJson(`/api/git/branches/${encodeURIComponent(target)}`);
 }
 
-export function gitClone(targets = [], { all = false, force = false } = {}) {
+export function gitClone(targets = [], { all = false, force = false, async = false } = {}) {
   return requestJson('/api/git/clone', {
     method: 'POST',
-    body: JSON.stringify({ targets, all, force }),
+    body: JSON.stringify({ targets, all, force, async }),
   });
 }
 
-export function gitFetch(targets = [], { all = false, force = false } = {}) {
+export function gitFetch(targets = [], { all = false, force = false, async = false } = {}) {
   return requestJson('/api/git/fetch', {
     method: 'POST',
-    body: JSON.stringify({ targets, all, force }),
+    body: JSON.stringify({ targets, all, force, async }),
   });
 }
 
-export function gitPull(targets = [], { all = false, force = false } = {}) {
+export function gitPull(targets = [], { all = false, force = false, async = false } = {}) {
   return requestJson('/api/git/pull', {
     method: 'POST',
-    body: JSON.stringify({ targets, all, force }),
+    body: JSON.stringify({ targets, all, force, async }),
   });
 }
 
@@ -275,6 +294,8 @@ export function streamRestartServices(services = [], handlers = {}) {
 
 function streamLifecycleEndpoint(endpoint, label, services = [], handlers = {}) {
   const timeoutSeconds = handlers.timeoutSeconds ?? 30;
+  const all = Boolean(handlers.all);
+  const profile = handlers.profile || null;
   const controller = new AbortController();
   let closed = false;
 
@@ -340,7 +361,13 @@ function streamLifecycleEndpoint(endpoint, label, services = [], handlers = {}) 
           'Content-Type': 'application/json',
           'X-Procomp-Request': '1',
         },
-        body: JSON.stringify({ services, detach: false, timeoutSeconds }),
+        body: JSON.stringify({
+          services,
+          all,
+          ...(profile ? { profile } : {}),
+          detach: false,
+          timeoutSeconds,
+        }),
       });
     } catch (err) {
       if (closed) {

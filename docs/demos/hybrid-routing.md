@@ -42,6 +42,7 @@ Sync Status:     IN_SYNC
 
 ```console
 $ procomp start
+Scope: LOCAL slice (matches profile 'orders-local', 3 services)
 broker: spawned MANAGED (procomp) [PID 10001, HEALTHY]
 orders: spawned MANAGED (procomp) [PID 10002, HEALTHY]
 notifications: spawned MANAGED (procomp) [PID 10003, HEALTHY]
@@ -62,6 +63,7 @@ Total RSS: 480 MB (3 services + Gateway)
 
 ```console
 $ procomp start pricing
+Scope: Explicit selection (1 service)
 pricing: spawned MANAGED (procomp) [PID 10004, HEALTHY]
   note: route remains REMOTE (run 'procomp route pricing local' to route locally)
 Summary: 1 started, 0 reused.
@@ -101,6 +103,7 @@ Total RSS: 608 MB (4 services + Gateway)
 
 ```console
 $ procomp stop pricing
+Scope: Explicit selection (1 services)
 pricing: stopped Managed Process (PID 10004)
 Gateway: left running (PID 10000) (pass --all or run 'procomp gateway stop' to stop it)
 Summary: 1 stopped.

@@ -36,8 +36,19 @@
           <span id="poll-label" class="poll-label">Connecting…</span>
           <span id="last-updated" class="last-updated"></span>
         </div>
+        <label class="checkbox-label refresh-auto-label" title="Toggle automatic Discovery refresh">
+          <input id="chk-auto-refresh" type="checkbox" checked>
+          <span>Auto</span>
+        </label>
+        <select id="select-refresh-interval" class="interval-select" aria-label="Auto-refresh interval">
+          <option value="2000">2s</option>
+          <option value="5000" selected>5s</option>
+          <option value="10000">10s</option>
+          <option value="30000">30s</option>
+        </select>
         <button id="btn-refresh" type="button" class="btn btn-secondary" title="Run Discovery now (procomp status)">
-          Refresh
+          <span id="refresh-spinner" class="btn-spinner" aria-hidden="true" hidden></span>
+          <span>Refresh</span>
         </button>
       </div>
     </header>
@@ -152,21 +163,31 @@
             </button>
           </div>
           <div class="bulk-actions">
-            <button id="btn-git-fetch-local" type="button" class="btn btn-secondary" title="Fetch all LOCAL-routed Repositories (procomp git fetch)">
+            <span id="bulk-scope-badge" class="badge badge-neutral bulk-scope-badge" title="Active target scope for bulk actions">LOCAL</span>
+            <button id="btn-bulk-route-local" type="button" class="btn btn-secondary btn-sm" hidden>Route LOCAL</button>
+            <button id="btn-bulk-route-remote" type="button" class="btn btn-secondary btn-sm" hidden>Route REMOTE</button>
+            <button id="btn-git-fetch-local" type="button" class="btn btn-secondary" title="Fetch Repositories in active scope">
               Fetch LOCAL
             </button>
-            <button id="btn-git-pull-local" type="button" class="btn btn-secondary" title="Fast-forward pull all LOCAL-routed Repositories (procomp git pull)">
+            <button id="btn-git-pull-local" type="button" class="btn btn-secondary" title="Fast-forward pull Repositories in active scope">
               Pull LOCAL
             </button>
-            <button id="btn-start-local" type="button" class="btn btn-primary" title="Start all LOCAL-routed Services">
+            <button id="btn-build-scope" type="button" class="btn btn-secondary" title="Build Services in active scope">
+              Build LOCAL
+            </button>
+            <button id="btn-cancel-builds" type="button" class="btn btn-secondary btn-sm" hidden title="Cancel active Build Runs">
+              Cancel Builds
+            </button>
+            <button id="btn-start-local" type="button" class="btn btn-primary" title="Start Services in active scope">
               Start LOCAL
             </button>
-            <button id="btn-restart-managed" type="button" class="btn btn-secondary" title="Restart all currently running Managed Services">
+            <button id="btn-restart-managed" type="button" class="btn btn-secondary" title="Restart Services in active scope">
               Restart Managed
             </button>
-            <button id="btn-stop-managed" type="button" class="btn btn-secondary" title="Stop all Managed Services (leaves Gateway running)">
+            <button id="btn-stop-managed" type="button" class="btn btn-secondary" title="Stop Services in active scope (leaves Gateway running)">
               Stop Managed
             </button>
+            <button id="btn-clear-selection" type="button" class="btn btn-secondary btn-sm" hidden>Clear</button>
           </div>
         </section>
 
@@ -179,7 +200,7 @@
             </div>
             <div class="table-card-controls">
               <input id="services-filter-input" type="search" class="filter-input" placeholder="Filter services (order|billing)" aria-label="Filter services">
-              <button id="btn-services-local-only" type="button" class="filter-chip" aria-pressed="false" title="Show only LOCAL-routed Services">
+              <button id="btn-services-local-only" type="button" class="filter-chip" aria-pressed="false" title="Show and refresh only LOCAL-routed Services">
                 LOCAL only
               </button>
             </div>
@@ -188,6 +209,9 @@
             <table class="services-table">
               <thead>
                 <tr>
+                  <th scope="col" class="col-select">
+                    <input id="chk-select-all-services" type="checkbox" aria-label="Select all visible services">
+                  </th>
                   <th scope="col">SERVICE</th>
                   <th scope="col">ROUTE</th>
                   <th scope="col">OWNER</th>
@@ -202,7 +226,7 @@
               </thead>
               <tbody id="services-tbody">
                 <tr>
-                  <td colspan="10" class="empty-cell">Running Discovery…</td>
+                  <td colspan="11" class="empty-cell">Running Discovery…</td>
                 </tr>
               </tbody>
             </table>
@@ -511,6 +535,28 @@
       <div class="dialog-footer">
         <button id="btn-git-switch-cancel" type="button" class="btn btn-secondary">Cancel</button>
         <button id="btn-git-switch-confirm" type="button" class="btn btn-primary" disabled>Switch Branch</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native <dialog> Confirmation Modal for Bulk Actions (> 1 target) -->
+  <dialog id="bulk-confirm-dialog" class="conflict-dialog bulk-confirm-dialog" aria-labelledby="bulk-confirm-title">
+    <form method="dialog" class="conflict-dialog-form">
+      <div class="dialog-header">
+        <span id="bulk-confirm-badge" class="badge badge-neutral">BULK ACTION</span>
+        <h3 id="bulk-confirm-title" class="dialog-title">Confirm Bulk Action</h3>
+      </div>
+      <div class="dialog-body">
+        <p id="bulk-confirm-summary" class="dialog-warning"></p>
+        <ul id="bulk-confirm-targets" class="bulk-confirm-targets mono"></ul>
+        <div class="dialog-cli-preview">
+          <span class="dialog-cli-label">Verbatim CLI Command</span>
+          <code id="bulk-confirm-cli" class="mono"></code>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-bulk-confirm-cancel" type="button" class="btn btn-secondary">Cancel</button>
+        <button id="btn-bulk-confirm-ok" type="button" class="btn btn-primary">Confirm</button>
       </div>
     </form>
   </dialog>

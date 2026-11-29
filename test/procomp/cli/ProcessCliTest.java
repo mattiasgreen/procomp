@@ -263,6 +263,19 @@ public final class ProcessCliTest {
         Assert.assertEquals(2, badRestartFlag.exitCode(), "unknown restart flag exits 2");
     }
 
+    public static void testParseProfileAllAndJobsFlags() {
+        var startAll = Assert.assertOk(ProcessCli.parse("start", List.of("--all", "-j", "4", "-d")), "start --all -j 4 -d");
+        Assert.assertTrue(startAll instanceof ProcessCli.Action.Start s && s.all() && s.jobs() == 4 && s.detach(), "start flags");
+
+        var startProf = Assert.assertOk(ProcessCli.parse("start", List.of("--profile", "core", "--jobs=2")), "start --profile");
+        Assert.assertTrue(startProf instanceof ProcessCli.Action.Start s && s.profile().equals(java.util.Optional.of("core")) && s.jobs() == 2, "start profile");
+
+        Assert.assertErr(ProcessCli.parse("start", List.of("--all", "--profile", "core")), "start --all --profile invalid");
+        Assert.assertErr(ProcessCli.parse("start", List.of("--profile", "core", "orders")), "start --profile + explicit invalid");
+        Assert.assertErr(ProcessCli.parse("stop", List.of("--all", "--profile", "core")), "stop --all --profile invalid");
+        Assert.assertErr(ProcessCli.parse("restart", List.of("--jobs", "0")), "restart --jobs 0 invalid");
+    }
+
     static CliResult runCli(
         InMemoryConfigSource cfg,
         InMemoryStateStore state,
