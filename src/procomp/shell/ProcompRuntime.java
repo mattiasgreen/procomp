@@ -34,6 +34,7 @@ public final class ProcompRuntime {
     private final Optional<GitRepositoryReader> gitRepositoryReader;
     private final Optional<Clock> clock;
     private final ProgressObserver observer;
+    private final OperationCoordinator coordinator;
 
     private Optional<ProjectLoader> projectLoader = Optional.empty();
     private Optional<ProfileConfigShell> profileConfigShell = Optional.empty();
@@ -56,7 +57,8 @@ public final class ProcompRuntime {
         Optional<GitHooksStore> gitHooksStore,
         Optional<GitRepositoryReader> gitRepositoryReader,
         Optional<Clock> clock,
-        ProgressObserver observer
+        ProgressObserver observer,
+        OperationCoordinator coordinator
     ) {
         this.configSource = configSource;
         this.stateStore = stateStore;
@@ -68,6 +70,7 @@ public final class ProcompRuntime {
         this.gitRepositoryReader = gitRepositoryReader;
         this.clock = clock;
         this.observer = Objects.requireNonNull(observer, "observer must not be null");
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
     }
 
     public static Builder builder() {
@@ -75,8 +78,8 @@ public final class ProcompRuntime {
     }
 
     /**
-     * Returns a new {@code ProcompRuntime} sharing the same configured ports with a different
-     * {@link ProgressObserver} (e.g., for per-request SSE streams or CLI stdout log streaming).
+     * Returns a new {@code ProcompRuntime} sharing the same configured ports and {@link OperationCoordinator}
+     * with a different {@link ProgressObserver} (e.g., for per-request SSE streams or CLI stdout log streaming).
      */
     public ProcompRuntime withObserver(ProgressObserver newObserver) {
         Objects.requireNonNull(newObserver, "observer must not be null");
@@ -90,8 +93,13 @@ public final class ProcompRuntime {
             gitHooksStore,
             gitRepositoryReader,
             clock,
-            newObserver
+            newObserver,
+            coordinator
         );
+    }
+
+    public OperationCoordinator coordinator() {
+        return coordinator;
     }
 
     public ProgressObserver observer() {
@@ -409,7 +417,8 @@ public final class ProcompRuntime {
                 gitHooksStore,
                 gitRepositoryReader,
                 clock,
-                observer
+                observer,
+                new OperationCoordinator()
             );
         }
     }

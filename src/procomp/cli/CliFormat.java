@@ -108,4 +108,60 @@ final class CliFormat {
             return Result.err("Invalid --timeout value '" + raw + "': must be a positive integer number of seconds.");
         }
     }
+
+    static boolean isJobsOption(String arg) {
+        return "-j".equals(arg) || "--jobs".equals(arg) || arg.startsWith("--jobs=") || arg.startsWith("-j=");
+    }
+
+    static Result<ParsedOption<Integer>, String> parseJobsOption(List<String> args, int index) {
+        String arg = args.get(index);
+        if ("-j".equals(arg) || "--jobs".equals(arg)) {
+            if (index + 1 >= args.size()) {
+                return Result.err("Option '" + arg + "' requires a positive integer concurrency limit.");
+            }
+            return parsePositiveInt(arg, args.get(index + 1))
+                .map(n -> new ParsedOption<>(n, index + 1));
+        }
+        String raw = arg.startsWith("--jobs=") ? arg.substring("--jobs=".length()) : arg.substring("-j=".length());
+        return parsePositiveInt("--jobs", raw).map(n -> new ParsedOption<>(n, index));
+    }
+
+    static boolean isProfileOption(String arg) {
+        return "--profile".equals(arg) || arg.startsWith("--profile=");
+    }
+
+    static Result<ParsedOption<String>, String> parseProfileOption(List<String> args, int index) {
+        String arg = args.get(index);
+        String raw;
+        int nextIndex;
+        if ("--profile".equals(arg)) {
+            if (index + 1 >= args.size()) {
+                return Result.err("Option '--profile' requires a Profile name.");
+            }
+            raw = args.get(index + 1);
+            nextIndex = index + 1;
+        } else {
+            raw = arg.substring("--profile=".length());
+            nextIndex = index;
+        }
+        if (raw == null || raw.isBlank()) {
+            return Result.err("Option '--profile' requires a non-blank Profile name.");
+        }
+        return Result.ok(new ParsedOption<>(raw.trim(), nextIndex));
+    }
+
+    private static Result<Integer, String> parsePositiveInt(String optName, String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Result.err("Invalid " + optName + " value: must be a positive integer.");
+        }
+        try {
+            int val = Integer.parseInt(raw.trim());
+            if (val <= 0) {
+                return Result.err("Invalid " + optName + " value '" + raw + "': must be >= 1.");
+            }
+            return Result.ok(val);
+        } catch (NumberFormatException e) {
+            return Result.err("Invalid " + optName + " value '" + raw + "': must be a positive integer.");
+        }
+    }
 }

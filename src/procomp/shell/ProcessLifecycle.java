@@ -59,6 +59,8 @@ final class ProcessLifecycle {
 
     static final Duration DEFAULT_HEALTH_CHECK_TIMEOUT = Duration.ofSeconds(2);
     static final Duration DEFAULT_HEALTH_CHECK_INTERVAL = Duration.ofMillis(200);
+    static final int DEFAULT_START_CONCURRENCY = 3;
+    static final int DEFAULT_STOP_CONCURRENCY = 8;
 
     private final StateStore stateStore;
     private final ProcessRunner processRunner;
@@ -344,22 +346,58 @@ final class ProcessLifecycle {
         boolean detach,
         Duration timeout
     ) {
+        Result<StartBatchResult, DomainError> res =
+            startTargetsBatch(projectName, targets, detach, timeout, DEFAULT_START_CONCURRENCY);
+        if (res.isErr()) {
+            return res.castError();
+        }
+        StartBatchResult batch = ((Result.Ok<StartBatchResult, DomainError>) res).value();
+        if (!batch.failures().isEmpty()) {
+            return Result.err(batch.failures().get(0).error());
+        }
+        return Result.ok(batch.outcomes());
+    }
+
+    /**
+     * Bounded-wave, continue-on-error 4-phase start orchestration:
+     * 1. Parallel pre-start Discovery + fail-fast Conflict & STOPPING checks across all targets.
+     * 2. Pre-spawn launch-plan validation across all SPAWN targets before spawning any.
+     * 3 & 4. Immediate reuse of already-HEALTHY targets (zero wave slots), plus bounded startup waves
+     *        ({@code maxConcurrency = jobs}) running spawn + per-target health wait (or detached spawn).
+     */
+    Result<StartBatchResult, DomainError> startTargetsBatch(
+        String projectName,
+        List<StartTargetSpec> targets,
+        boolean detach,
+        Duration timeout,
+        int jobs
+    ) {
         Objects.requireNonNull(projectName, "projectName must not be null");
         Objects.requireNonNull(targets, "targets must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
-
+        if (jobs < 1) {
+            return Result.err(DomainError.of("INVALID_JOBS", "Concurrency limit must be >= 1"));
+        }
         if (targets.isEmpty()) {
-            return Result.ok(List.of());
+            return Result.ok(new StartBatchResult(List.of(), List.of()));
         }
 
-        // 1. Read-only pre-start Discovery across all targets before spawning anything
+        // 1. Parallel read-only pre-start Discovery across all targets before spawning anything
+        List<Result<DiscoveryContext, DomainError>> discResults;
+        try {
+            discResults = ParallelBatch.run(targets, DEFAULT_STOP_CONCURRENCY, spec -> spec.discoverer().get());
+        } catch (ParallelBatch.BatchInterruptedException e) {
+            return Result.err(DomainError.of("INTERRUPTED", "Interrupted during pre-start Discovery"));
+        }
+
         Map<String, DiscoveryContext> preDiscovery = new LinkedHashMap<>();
         List<InspectionReport> conflicts = new ArrayList<>();
         Optional<StartTargetSpec> firstConflictSpec = Optional.empty();
         List<String> stoppingTargets = new ArrayList<>();
         Optional<StartTargetSpec> firstStoppingSpec = Optional.empty();
-        for (StartTargetSpec spec : targets) {
-            Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
+        for (int i = 0; i < targets.size(); i++) {
+            StartTargetSpec spec = targets.get(i);
+            Result<DiscoveryContext, DomainError> discRes = discResults.get(i);
             if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
@@ -399,118 +437,175 @@ final class ProcessLifecycle {
             }
         }
 
-        // 3. Execute spawn or reuse decisions
-        Map<String, TargetStartDisposition> dispositions = new LinkedHashMap<>();
-        List<StartTargetSpec> pendingHealth = new ArrayList<>();
+        // 3 & 4. Immediate REUSE_HEALTHY (no wave slot), bounded waves for SPAWN / REUSE_WAIT
+        Map<String, TargetStartOutcome> outcomeById = new LinkedHashMap<>();
+        Map<String, TargetBatchFailure> failureById = new LinkedHashMap<>();
+        List<StartTargetSpec> waveTargets = new ArrayList<>();
+
         for (StartTargetSpec spec : targets) {
             DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
             StartAction action = ProcessPlanner.planStart(ctx.discovery());
-            switch (action) {
-                case SPAWN -> {
-                    LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
-                    Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
-                        projectName,
-                        spec.key(),
-                        plan.spawnRequest(),
-                        plan.artifactTimestamp()
-                    );
-                    if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
-                        return Result.err(err);
+            if (action == StartAction.REUSE_HEALTHY) {
+                TargetStartDisposition disp = ctx.discovery().ownership() == Ownership.MANAGED
+                    ? TargetStartDisposition.REUSED_MANAGED
+                    : TargetStartDisposition.REUSED_UNMANAGED;
+                observer.onEvent(new ProgressEvent.StatusMessage(
+                    spec.id(),
+                    "Reusing existing " + ctx.discovery().ownership().name()
+                        + ctx.discovery().pid()
+                            .map(p -> " " + spec.processNoun() + " (PID " + p + ", HEALTHY)")
+                            .orElse(" " + spec.processNoun() + " (HEALTHY)")
+                ));
+                outcomeById.put(spec.id(), new TargetStartOutcome(spec.id(), disp, ctx.discovery()));
+            } else {
+                waveTargets.add(spec);
+            }
+        }
+
+        if (!waveTargets.isEmpty()) {
+            if (detach) {
+                for (StartTargetSpec spec : waveTargets) {
+                    DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
+                    StartAction action = ProcessPlanner.planStart(ctx.discovery());
+                    TargetStartDisposition disp;
+                    if (action == StartAction.SPAWN) {
+                        LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
+                        Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
+                            projectName, spec.key(), plan.spawnRequest(), plan.artifactTimestamp()
+                        );
+                        if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
+                            failureById.put(spec.id(), new TargetBatchFailure(spec.id(), err));
+                            continue;
+                        }
+                        SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
+                        disp = TargetStartDisposition.SPAWNED;
+                        observer.onEvent(new ProgressEvent.StatusMessage(
+                            spec.id(),
+                            "Spawned Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
+                        ));
+                    } else {
+                        disp = ctx.discovery().ownership() == Ownership.MANAGED
+                            ? TargetStartDisposition.REUSED_MANAGED
+                            : TargetStartDisposition.REUSED_UNMANAGED;
+                        observer.onEvent(new ProgressEvent.StatusMessage(
+                            spec.id(),
+                            "Reusing existing " + ctx.discovery().ownership().name()
+                                + ctx.discovery().pid()
+                                    .map(p -> " " + spec.processNoun() + " (PID " + p + ", STARTING)")
+                                    .orElse(" " + spec.processNoun() + " (STARTING)")
+                        ));
                     }
-                    SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
-                    dispositions.put(spec.id(), TargetStartDisposition.SPAWNED);
-                    pendingHealth.add(spec);
-                    observer.onEvent(new ProgressEvent.StatusMessage(
-                        spec.id(),
-                        "Spawned Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
-                    ));
+                    Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
+                    if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+                        failureById.put(spec.id(), new TargetBatchFailure(spec.id(), err));
+                    } else {
+                        outcomeById.put(
+                            spec.id(),
+                            new TargetStartOutcome(spec.id(), disp, ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery())
+                        );
+                    }
                 }
-                case REUSE_HEALTHY -> {
-                    TargetStartDisposition disp = ctx.discovery().ownership() == Ownership.MANAGED
-                        ? TargetStartDisposition.REUSED_MANAGED
-                        : TargetStartDisposition.REUSED_UNMANAGED;
-                    dispositions.put(spec.id(), disp);
-                    observer.onEvent(new ProgressEvent.StatusMessage(
-                        spec.id(),
-                        "Reusing existing " + ctx.discovery().ownership().name()
-                            + ctx.discovery().pid()
-                                .map(p -> " " + spec.processNoun() + " (PID " + p + ", HEALTHY)")
-                                .orElse(" " + spec.processNoun() + " (HEALTHY)")
-                    ));
+            } else {
+                // Bounded startup waves: acquire permit and spawn in deterministic order on the calling thread,
+                // then run per-target health waits concurrently on virtual threads, releasing each permit when ready.
+                java.util.concurrent.Semaphore permits = new java.util.concurrent.Semaphore(jobs);
+                List<java.util.concurrent.Future<Result<TargetStartOutcome, TargetBatchFailure>>> futures =
+                    new ArrayList<>(waveTargets.size());
+                try (java.util.concurrent.ExecutorService waveExec = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    for (StartTargetSpec spec : waveTargets) {
+                        permits.acquire();
+                        DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
+                        StartAction action = ProcessPlanner.planStart(ctx.discovery());
+                        TargetStartDisposition disp;
+                        if (action == StartAction.SPAWN) {
+                            LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
+                            Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
+                                projectName, spec.key(), plan.spawnRequest(), plan.artifactTimestamp()
+                            );
+                            if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
+                                permits.release();
+                                failureById.put(spec.id(), new TargetBatchFailure(spec.id(), err));
+                                continue;
+                            }
+                            SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
+                            disp = TargetStartDisposition.SPAWNED;
+                            observer.onEvent(new ProgressEvent.StatusMessage(
+                                spec.id(),
+                                "Spawned Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
+                            ));
+                        } else {
+                            disp = ctx.discovery().ownership() == Ownership.MANAGED
+                                ? TargetStartDisposition.REUSED_MANAGED
+                                : TargetStartDisposition.REUSED_UNMANAGED;
+                            observer.onEvent(new ProgressEvent.StatusMessage(
+                                spec.id(),
+                                "Reusing existing " + ctx.discovery().ownership().name()
+                                    + ctx.discovery().pid()
+                                        .map(p -> " " + spec.processNoun() + " (PID " + p + ", STARTING)")
+                                        .orElse(" " + spec.processNoun() + " (STARTING)")
+                            ));
+                        }
+                        TargetStartDisposition finalDisp = disp;
+                        futures.add(waveExec.submit(() -> {
+                            try {
+                                HealthWaitTarget healthTarget = new HealthWaitTarget(
+                                    spec.id(), spec.detailKey(), spec.displayLabel(), spec.healthyMessage(), spec.discoverer()
+                                );
+                                Result<Map<String, DiscoveryResult>, DomainError> waitRes =
+                                    waitUntilHealthy(timeout, List.of(healthTarget));
+                                if (waitRes instanceof Result.Err<Map<String, DiscoveryResult>, DomainError>(DomainError err)) {
+                                    return Result.err(new TargetBatchFailure(spec.id(), err));
+                                }
+                                DiscoveryResult healthy = Objects.requireNonNull(
+                                    ((Result.Ok<Map<String, DiscoveryResult>, DomainError>) waitRes).value().get(spec.id())
+                                );
+                                return Result.ok(new TargetStartOutcome(spec.id(), finalDisp, healthy));
+                            } finally {
+                                permits.release();
+                            }
+                        }));
+                    }
+                    for (var future : futures) {
+                        Result<TargetStartOutcome, TargetBatchFailure> item = future.get();
+                        switch (item) {
+                            case Result.Ok<TargetStartOutcome, TargetBatchFailure>(TargetStartOutcome ok) ->
+                                outcomeById.put(ok.id(), ok);
+                            case Result.Err<TargetStartOutcome, TargetBatchFailure>(TargetBatchFailure fail) ->
+                                failureById.put(fail.id(), fail);
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return Result.err(DomainError.of("INTERRUPTED", "Interrupted while starting targets"));
+                } catch (java.util.concurrent.ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    if (cause instanceof Error err) {
+                        throw err;
+                    }
+                    return Result.err(DomainError.of("START_ERROR", "Failed while starting targets: " + e.getMessage()));
                 }
-                case REUSE_WAIT -> {
-                    TargetStartDisposition disp = ctx.discovery().ownership() == Ownership.MANAGED
-                        ? TargetStartDisposition.REUSED_MANAGED
-                        : TargetStartDisposition.REUSED_UNMANAGED;
-                    dispositions.put(spec.id(), disp);
-                    pendingHealth.add(spec);
-                    observer.onEvent(new ProgressEvent.StatusMessage(
-                        spec.id(),
-                        "Reusing existing " + ctx.discovery().ownership().name()
-                            + ctx.discovery().pid()
-                                .map(p -> " " + spec.processNoun() + " (PID " + p + ", STARTING)")
-                                .orElse(" " + spec.processNoun() + " (STARTING)")
-                    ));
-                }
-                case FAIL_CONFLICT -> throw new IllegalStateException("Conflicts should have failed fast earlier");
-                case FAIL_STOPPING -> throw new IllegalStateException("Stopping targets should have failed fast earlier");
             }
         }
 
-        // 4. Wait for HEALTHY unless detached
-        Map<String, DiscoveryResult> finalDiscoveries = new LinkedHashMap<>();
-        if (detach) {
-            for (StartTargetSpec spec : targets) {
-                Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
-                if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
-                    return Result.err(err);
-                }
-                finalDiscoveries.put(spec.id(), ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery());
-            }
-        } else {
-            if (!pendingHealth.isEmpty()) {
-                List<HealthWaitTarget> waitTargets = new ArrayList<>(pendingHealth.size());
-                for (StartTargetSpec spec : pendingHealth) {
-                    waitTargets.add(new HealthWaitTarget(
-                        spec.id(),
-                        spec.detailKey(),
-                        spec.displayLabel(),
-                        spec.healthyMessage(),
-                        spec.discoverer()
-                    ));
-                }
-                Result<Map<String, DiscoveryResult>, DomainError> waitRes =
-                    waitUntilHealthy(timeout, waitTargets);
-                if (waitRes instanceof Result.Err<Map<String, DiscoveryResult>, DomainError>(DomainError err)) {
-                    return Result.err(err);
-                }
-                finalDiscoveries.putAll(((Result.Ok<Map<String, DiscoveryResult>, DomainError>) waitRes).value());
-            }
-            for (StartTargetSpec spec : targets) {
-                if (!finalDiscoveries.containsKey(spec.id())) {
-                    finalDiscoveries.put(spec.id(), Objects.requireNonNull(preDiscovery.get(spec.id())).discovery());
-                }
-            }
-        }
-
-        List<TargetStartOutcome> outcomes = new ArrayList<>(targets.size());
+        List<TargetStartOutcome> outcomes = new ArrayList<>();
+        List<TargetBatchFailure> failures = new ArrayList<>();
         for (StartTargetSpec spec : targets) {
-            outcomes.add(new TargetStartOutcome(
-                spec.id(),
-                Objects.requireNonNull(dispositions.get(spec.id())),
-                Objects.requireNonNull(finalDiscoveries.get(spec.id()))
-            ));
+            TargetStartOutcome ok = outcomeById.get(spec.id());
+            if (ok != null) {
+                outcomes.add(ok);
+            } else {
+                TargetBatchFailure fail = failureById.get(spec.id());
+                if (fail != null) {
+                    failures.add(fail);
+                }
+            }
         }
-        return Result.ok(outcomes);
+        return Result.ok(new StartBatchResult(outcomes, failures));
     }
 
-    /**
-     * Unified 4-phase restart orchestration:
-     * 1. Pre-restart Discovery + fail-fast Conflict & STOPPING checks across all targets.
-     * 2. Pre-stop launch-plan validation across all targets that will spawn before stopping anything.
-     * 3. Stop Managed targets (Running -> Stopping -> Absent), spare Unmanaged targets, and spawn new Processes.
-     * 4. Re-discover (when detached) or wait until HEALTHY.
-     */
     Result<List<TargetRestartOutcome>, DomainError> restartTargets(
         String projectName,
         List<StartTargetSpec> targets,
@@ -518,23 +613,60 @@ final class ProcessLifecycle {
         Duration timeout,
         Duration gracefulTimeout
     ) {
+        Result<RestartBatchResult, DomainError> res =
+            restartTargetsBatch(projectName, targets, detach, timeout, gracefulTimeout, DEFAULT_START_CONCURRENCY);
+        if (res.isErr()) {
+            return res.castError();
+        }
+        RestartBatchResult batch = ((Result.Ok<RestartBatchResult, DomainError>) res).value();
+        if (!batch.failures().isEmpty()) {
+            return Result.err(batch.failures().get(0).error());
+        }
+        return Result.ok(batch.outcomes());
+    }
+
+    /**
+     * Bounded-wave, continue-on-error 4-phase restart orchestration:
+     * 1. Parallel pre-restart Discovery + fail-fast Conflict & STOPPING checks across all targets.
+     * 2. Pre-stop launch-plan validation across all targets that will spawn before stopping anything.
+     * 3. Parallel stop of Managed targets, clean CRASHED records, spare Unmanaged targets.
+     * 4. Bounded startup waves ({@code maxConcurrency = jobs}) spawning & waiting for HEALTHY (or detached).
+     */
+    Result<RestartBatchResult, DomainError> restartTargetsBatch(
+        String projectName,
+        List<StartTargetSpec> targets,
+        boolean detach,
+        Duration timeout,
+        Duration gracefulTimeout,
+        int jobs
+    ) {
         Objects.requireNonNull(projectName, "projectName must not be null");
         Objects.requireNonNull(targets, "targets must not be null");
         Objects.requireNonNull(timeout, "timeout must not be null");
         Objects.requireNonNull(gracefulTimeout, "gracefulTimeout must not be null");
-
+        if (jobs < 1) {
+            return Result.err(DomainError.of("INVALID_JOBS", "Concurrency limit must be >= 1"));
+        }
         if (targets.isEmpty()) {
-            return Result.ok(List.of());
+            return Result.ok(new RestartBatchResult(List.of(), List.of()));
         }
 
-        // 1. Read-only pre-restart Discovery + fail-fast Conflict and STOPPING checks
+        // 1. Parallel pre-restart Discovery + fail-fast Conflict and STOPPING checks
+        List<Result<DiscoveryContext, DomainError>> discResults;
+        try {
+            discResults = ParallelBatch.run(targets, DEFAULT_STOP_CONCURRENCY, spec -> spec.discoverer().get());
+        } catch (ParallelBatch.BatchInterruptedException e) {
+            return Result.err(DomainError.of("INTERRUPTED", "Interrupted during pre-restart Discovery"));
+        }
+
         Map<String, DiscoveryContext> preDiscovery = new LinkedHashMap<>();
         List<InspectionReport> conflicts = new ArrayList<>();
         Optional<StartTargetSpec> firstConflictSpec = Optional.empty();
         List<String> stoppingTargets = new ArrayList<>();
         Optional<StartTargetSpec> firstStoppingSpec = Optional.empty();
-        for (StartTargetSpec spec : targets) {
-            Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
+        for (int i = 0; i < targets.size(); i++) {
+            StartTargetSpec spec = targets.get(i);
+            Result<DiscoveryContext, DomainError> discRes = discResults.get(i);
             if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
@@ -577,135 +709,159 @@ final class ProcessLifecycle {
             }
         }
 
-        // 3. Execute stop/clean/spawn/spare decisions
-        Map<String, TargetRestartDisposition> dispositions = new LinkedHashMap<>();
-        List<StartTargetSpec> pendingHealth = new ArrayList<>();
+        // 3. Spare Unmanaged immediately, stop Managed targets in parallel
+        Map<String, TargetRestartOutcome> outcomeById = new LinkedHashMap<>();
+        Map<String, TargetBatchFailure> failureById = new LinkedHashMap<>();
+        List<StartTargetSpec> toStop = new ArrayList<>();
+        List<StartTargetSpec> toSpawn = new ArrayList<>();
+
         for (StartTargetSpec spec : targets) {
             DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
             RestartAction action = ProcessPlanner.planRestart(ctx.discovery());
             switch (action) {
-                case SPAWN -> {
-                    LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
-                    Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
-                        projectName, spec.key(), plan.spawnRequest(), plan.artifactTimestamp()
-                    );
-                    if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
-                        return Result.err(err);
-                    }
-                    SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
-                    dispositions.put(spec.id(), TargetRestartDisposition.SPAWNED);
-                    pendingHealth.add(spec);
+                case SPARE_UNMANAGED -> {
                     observer.onEvent(new ProgressEvent.StatusMessage(
                         spec.id(),
-                        "Spawned Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
+                        "Spared Unmanaged " + spec.processNoun()
+                            + ctx.discovery().pid().map(p -> " (PID " + p + ")").orElse("")
                     ));
-                }
-                case CLEAN_AND_SPAWN -> {
-                    Result<Unit, DomainError> delRes = stateStore.deleteManagedProcess(projectName, spec.key());
-                    if (delRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
-                        return Result.err(err);
-                    }
-                    LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
-                    Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
-                        projectName, spec.key(), plan.spawnRequest(), plan.artifactTimestamp()
-                    );
-                    if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
-                        return Result.err(err);
-                    }
-                    SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
-                    dispositions.put(spec.id(), TargetRestartDisposition.SPAWNED);
-                    pendingHealth.add(spec);
-                    observer.onEvent(new ProgressEvent.StatusMessage(
+                    outcomeById.put(
                         spec.id(),
-                        "Spawned Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
-                    ));
+                        new TargetRestartOutcome(spec.id(), TargetRestartDisposition.SPARED_UNMANAGED, ctx.discovery())
+                    );
                 }
-                case STOP_AND_SPAWN -> {
+                case STOP_AND_SPAWN -> toStop.add(spec);
+                case SPAWN, CLEAN_AND_SPAWN -> toSpawn.add(spec);
+                case FAIL_CONFLICT -> throw new IllegalStateException("Conflicts should have failed fast earlier");
+                case FAIL_STOPPING -> throw new IllegalStateException("Stopping targets should have failed fast earlier");
+            }
+        }
+
+        if (!toStop.isEmpty()) {
+            List<Result<StartTargetSpec, TargetBatchFailure>> stopResults;
+            try {
+                stopResults = ParallelBatch.run(toStop, DEFAULT_STOP_CONCURRENCY, spec -> {
+                    DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
                     ProcessState.Managed managed = (ProcessState.Managed) ctx.discovery().state();
                     long oldPid = managed.managedPid();
                     Result<Unit, DomainError> stopRes = stopManagedProcess(
                         projectName, spec.key(), ctx.managedRecord(), oldPid, true, gracefulTimeout
                     );
                     if (stopRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
-                        return Result.err(err);
+                        return Result.err(new TargetBatchFailure(spec.id(), err));
                     }
                     observer.onEvent(new ProgressEvent.StatusMessage(
                         spec.id(),
                         "Stopped Managed " + spec.processNoun() + " (PID " + oldPid + ")"
                     ));
+                    return Result.ok(spec);
+                });
+            } catch (ParallelBatch.BatchInterruptedException e) {
+                return Result.err(DomainError.of("INTERRUPTED", "Interrupted while stopping targets for restart"));
+            }
+            for (Result<StartTargetSpec, TargetBatchFailure> item : stopResults) {
+                switch (item) {
+                    case Result.Ok<StartTargetSpec, TargetBatchFailure>(StartTargetSpec stopped) -> toSpawn.add(stopped);
+                    case Result.Err<StartTargetSpec, TargetBatchFailure>(TargetBatchFailure fail) ->
+                        failureById.put(fail.id(), fail);
+                }
+            }
+        }
+
+        // Preserve original target order for spawn waves
+        List<StartTargetSpec> orderedToSpawn = new ArrayList<>(toSpawn.size());
+        Set<String> spawnIds = new java.util.HashSet<>();
+        for (StartTargetSpec s : toSpawn) {
+            spawnIds.add(s.id());
+        }
+        for (StartTargetSpec spec : targets) {
+            if (spawnIds.contains(spec.id())) {
+                orderedToSpawn.add(spec);
+            }
+        }
+
+        // 4. Bounded startup waves for spawning + health wait
+        if (!orderedToSpawn.isEmpty()) {
+            int waveConcurrency = detach ? DEFAULT_STOP_CONCURRENCY : jobs;
+            List<Result<TargetRestartOutcome, TargetBatchFailure>> waveResults;
+            try {
+                waveResults = ParallelBatch.run(orderedToSpawn, waveConcurrency, spec -> {
+                    DiscoveryContext ctx = Objects.requireNonNull(preDiscovery.get(spec.id()));
+                    RestartAction action = ProcessPlanner.planRestart(ctx.discovery());
+                    if (action == RestartAction.CLEAN_AND_SPAWN) {
+                        Result<Unit, DomainError> delRes = stateStore.deleteManagedProcess(projectName, spec.key());
+                        if (delRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
+                            return Result.err(new TargetBatchFailure(spec.id(), err));
+                        }
+                    }
                     LaunchPlan plan = Objects.requireNonNull(launchPlans.get(spec.id()));
                     Result<SpawnedProcess, DomainError> spawnRes = spawnAndRecord(
                         projectName, spec.key(), plan.spawnRequest(), plan.artifactTimestamp()
                     );
                     if (spawnRes instanceof Result.Err<SpawnedProcess, DomainError>(DomainError err)) {
-                        return Result.err(err);
+                        return Result.err(new TargetBatchFailure(spec.id(), err));
                     }
                     SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnRes).value();
-                    dispositions.put(spec.id(), TargetRestartDisposition.RESTARTED);
-                    pendingHealth.add(spec);
+                    TargetRestartDisposition disp = action == RestartAction.STOP_AND_SPAWN
+                        ? TargetRestartDisposition.RESTARTED
+                        : TargetRestartDisposition.SPAWNED;
                     observer.onEvent(new ProgressEvent.StatusMessage(
                         spec.id(),
-                        "Restarted Managed " + spec.processNoun() + " (PID " + spawned.pid() + ")"
+                        (disp == TargetRestartDisposition.RESTARTED ? "Restarted Managed " : "Spawned Managed ")
+                            + spec.processNoun() + " (PID " + spawned.pid() + ")"
                     ));
-                }
-                case SPARE_UNMANAGED -> {
-                    dispositions.put(spec.id(), TargetRestartDisposition.SPARED_UNMANAGED);
-                    observer.onEvent(new ProgressEvent.StatusMessage(
-                        spec.id(),
-                        "Spared Unmanaged " + spec.processNoun()
-                            + ctx.discovery().pid().map(p -> " (PID " + p + ")").orElse("")
-                    ));
-                }
-                case FAIL_CONFLICT -> throw new IllegalStateException("Conflicts should have failed fast earlier");
-                case FAIL_STOPPING -> throw new IllegalStateException("Stopping targets should have failed fast earlier");
-            }
-        }
 
-        // 4. Wait for HEALTHY unless detached
-        Map<String, DiscoveryResult> finalDiscoveries = new LinkedHashMap<>();
-        if (detach) {
-            for (StartTargetSpec spec : targets) {
-                Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
-                if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
-                    return Result.err(err);
-                }
-                finalDiscoveries.put(spec.id(), ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery());
+                    if (detach) {
+                        Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
+                        if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+                            return Result.err(new TargetBatchFailure(spec.id(), err));
+                        }
+                        return Result.ok(new TargetRestartOutcome(
+                            spec.id(), disp, ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery()
+                        ));
+                    }
+
+                    HealthWaitTarget healthTarget = new HealthWaitTarget(
+                        spec.id(), spec.detailKey(), spec.displayLabel(), spec.healthyMessage(), spec.discoverer()
+                    );
+                    Result<Map<String, DiscoveryResult>, DomainError> waitRes =
+                        waitUntilHealthy(timeout, List.of(healthTarget));
+                    if (waitRes instanceof Result.Err<Map<String, DiscoveryResult>, DomainError>(DomainError err)) {
+                        return Result.err(new TargetBatchFailure(spec.id(), err));
+                    }
+                    DiscoveryResult healthy = Objects.requireNonNull(
+                        ((Result.Ok<Map<String, DiscoveryResult>, DomainError>) waitRes).value().get(spec.id())
+                    );
+                    return Result.ok(new TargetRestartOutcome(spec.id(), disp, healthy));
+                });
+            } catch (ParallelBatch.BatchInterruptedException e) {
+                return Result.err(DomainError.of("INTERRUPTED", "Interrupted while restarting targets"));
             }
-        } else {
-            if (!pendingHealth.isEmpty()) {
-                List<HealthWaitTarget> waitTargets = new ArrayList<>(pendingHealth.size());
-                for (StartTargetSpec spec : pendingHealth) {
-                    waitTargets.add(new HealthWaitTarget(
-                        spec.id(),
-                        spec.detailKey(),
-                        spec.displayLabel(),
-                        spec.healthyMessage(),
-                        spec.discoverer()
-                    ));
-                }
-                Result<Map<String, DiscoveryResult>, DomainError> waitRes =
-                    waitUntilHealthy(timeout, waitTargets);
-                if (waitRes instanceof Result.Err<Map<String, DiscoveryResult>, DomainError>(DomainError err)) {
-                    return Result.err(err);
-                }
-                finalDiscoveries.putAll(((Result.Ok<Map<String, DiscoveryResult>, DomainError>) waitRes).value());
-            }
-            for (StartTargetSpec spec : targets) {
-                if (!finalDiscoveries.containsKey(spec.id())) {
-                    finalDiscoveries.put(spec.id(), Objects.requireNonNull(preDiscovery.get(spec.id())).discovery());
+
+            for (Result<TargetRestartOutcome, TargetBatchFailure> item : waveResults) {
+                switch (item) {
+                    case Result.Ok<TargetRestartOutcome, TargetBatchFailure>(TargetRestartOutcome ok) ->
+                        outcomeById.put(ok.id(), ok);
+                    case Result.Err<TargetRestartOutcome, TargetBatchFailure>(TargetBatchFailure fail) ->
+                        failureById.put(fail.id(), fail);
                 }
             }
         }
 
-        List<TargetRestartOutcome> outcomes = new ArrayList<>(targets.size());
+        List<TargetRestartOutcome> outcomes = new ArrayList<>();
+        List<TargetBatchFailure> failures = new ArrayList<>();
         for (StartTargetSpec spec : targets) {
-            outcomes.add(new TargetRestartOutcome(
-                spec.id(),
-                Objects.requireNonNull(dispositions.get(spec.id())),
-                Objects.requireNonNull(finalDiscoveries.get(spec.id()))
-            ));
+            TargetRestartOutcome ok = outcomeById.get(spec.id());
+            if (ok != null) {
+                outcomes.add(ok);
+            } else {
+                TargetBatchFailure fail = failureById.get(spec.id());
+                if (fail != null) {
+                    failures.add(fail);
+                }
+            }
         }
-        return Result.ok(outcomes);
+        return Result.ok(new RestartBatchResult(outcomes, failures));
     }
 
     Result<TargetStopOutcome, DomainError> stopService(
@@ -720,6 +876,31 @@ final class ProcessLifecycle {
             ProcessKey.service(service.name()),
             target,
             Optional.of(service),
+            killConflict,
+            gracefulTimeout,
+            true
+        );
+    }
+
+    Result<TargetStopOutcome, DomainError> stopServiceWithSnapshot(
+        String projectName,
+        ServiceDefinition service,
+        Optional<ManagedProcessRecord> preReadRecord,
+        Map<Integer, PortBinding> portSnapshot,
+        boolean killConflict,
+        Duration gracefulTimeout
+    ) {
+        ProcessTarget target = targetForService(projectName, service);
+        Result<DiscoveryContext, DomainError> discRes =
+            discoverService(projectName, service, preReadRecord, Optional.of(portSnapshot));
+        if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+            return Result.err(err);
+        }
+        return stopTargetWithDiscovery(
+            projectName,
+            ProcessKey.service(service.name()),
+            target,
+            ((Result.Ok<DiscoveryContext, DomainError>) discRes).value(),
             killConflict,
             gracefulTimeout,
             true
@@ -756,7 +937,26 @@ final class ProcessLifecycle {
         if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
             return Result.err(err);
         }
-        DiscoveryContext ctx = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value();
+        return stopTargetWithDiscovery(
+            projectName,
+            key,
+            target,
+            ((Result.Ok<DiscoveryContext, DomainError>) discRes).value(),
+            killConflict,
+            gracefulTimeout,
+            emitSparedEvents
+        );
+    }
+
+    private Result<TargetStopOutcome, DomainError> stopTargetWithDiscovery(
+        String projectName,
+        ProcessKey key,
+        ProcessTarget target,
+        DiscoveryContext ctx,
+        boolean killConflict,
+        Duration gracefulTimeout,
+        boolean emitSparedEvents
+    ) {
         DiscoveryResult disc = ctx.discovery();
         StopAction action = ProcessPlanner.planStop(disc, killConflict);
         boolean isGateway = key instanceof ProcessKey.Gateway;
@@ -1179,6 +1379,18 @@ final class ProcessLifecycle {
     record TargetStopOutcome(
         TargetStopDisposition disposition,
         DiscoveryResult discovery
+    ) {}
+
+    record TargetBatchFailure(String id, DomainError error) {}
+
+    record StartBatchResult(
+        List<TargetStartOutcome> outcomes,
+        List<TargetBatchFailure> failures
+    ) {}
+
+    record RestartBatchResult(
+        List<TargetRestartOutcome> outcomes,
+        List<TargetBatchFailure> failures
     ) {}
 
     private record HealthWaitTarget(

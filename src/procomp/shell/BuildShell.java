@@ -44,6 +44,7 @@ import java.util.Set;
 public final class BuildShell {
 
     public static final Duration DEFAULT_CANCEL_GRACEFUL_TIMEOUT = Duration.ofSeconds(10);
+    public static final int DEFAULT_MAX_CONCURRENCY = 2;
 
     private final StateStore stateStore;
     private final ProcessRunner processRunner;
@@ -125,28 +126,131 @@ public final class BuildShell {
     }
 
     /**
-     * Executes sequential, fail-fast Build Runs for the requested Services (or all LOCAL-routed Services
-     * with a configured Builder when {@code request.serviceNames()} is empty).
+     * Resolves target {@code Service} names for a {@link BuildRequest} without starting any builds.
+     */
+    public Result<List<String>, DomainError> resolveTargetNames(Project project, BuildRequest request) {
+        Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+        return resolveBuildTargets(project, request)
+            .map(resolved -> resolved.targets().stream().map(ServiceDefinition::name).toList());
+    }
+
+    /**
+     * Executes bounded-parallel, continue-on-error Build Runs for the requested Services
+     * (serializing Services that share the same {@code workingDir} to avoid monorepo build lock collisions).
      */
     public Result<BuildResult, DomainError> build(Project project, BuildRequest request) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(request, "request must not be null");
 
-        Result<List<ServiceDefinition>, DomainError> targetsRes = resolveBuildTargets(project, request.serviceNames());
+        Result<ResolvedBuildTargets, DomainError> targetsRes = resolveBuildTargets(project, request);
         if (targetsRes.isErr()) {
             return targetsRes.castError();
         }
-        List<ServiceDefinition> targets = ((Result.Ok<List<ServiceDefinition>, DomainError>) targetsRes).value();
-
-        List<BuildServiceOutcome> outcomes = new ArrayList<>(targets.size());
-        for (ServiceDefinition service : targets) {
-            Result<BuildServiceOutcome, DomainError> singleRes = buildSingle(project, service, request);
-            if (singleRes.isErr()) {
-                return singleRes.castError();
-            }
-            outcomes.add(((Result.Ok<BuildServiceOutcome, DomainError>) singleRes).value());
+        ResolvedBuildTargets resolved = ((Result.Ok<ResolvedBuildTargets, DomainError>) targetsRes).value();
+        List<ServiceDefinition> targets = resolved.targets();
+        if (targets.isEmpty()) {
+            return Result.ok(new BuildResult(List.of(), List.of(), resolved.scopeDescription()));
         }
-        return Result.ok(new BuildResult(outcomes));
+
+        List<Result<BuildServiceOutcome, BuildServiceFailure>> rawResults;
+        try {
+            rawResults = ParallelBatch.runGrouped(
+                targets,
+                request.jobs(),
+                BuildShell::normalizedBuildWorkingDir,
+                service -> {
+                    Result<BuildServiceOutcome, DomainError> singleRes = buildSingle(project, service, request);
+                    return switch (singleRes) {
+                        case Result.Ok<BuildServiceOutcome, DomainError>(BuildServiceOutcome ok) -> Result.ok(ok);
+                        case Result.Err<BuildServiceOutcome, DomainError>(DomainError err) ->
+                            Result.err(new BuildServiceFailure(service.name(), err));
+                    };
+                }
+            );
+        } catch (ParallelBatch.BatchInterruptedException e) {
+            return Result.err(DomainError.of("BUILD_CANCELLED", "Build batch was interrupted"));
+        }
+
+        List<BuildServiceOutcome> outcomes = new ArrayList<>();
+        List<BuildServiceFailure> failures = new ArrayList<>();
+        for (Result<BuildServiceOutcome, BuildServiceFailure> item : rawResults) {
+            switch (item) {
+                case Result.Ok<BuildServiceOutcome, BuildServiceFailure>(BuildServiceOutcome ok) -> outcomes.add(ok);
+                case Result.Err<BuildServiceOutcome, BuildServiceFailure>(BuildServiceFailure fail) -> failures.add(fail);
+            }
+        }
+        return Result.ok(new BuildResult(outcomes, failures, resolved.scopeDescription()));
+    }
+
+    /**
+     * Cancels active Build Runs across explicit targets, a named Profile, or all currently RUNNING
+     * (and when {@code all} is true, UNKNOWN) Build Runs when no explicit targets are supplied.
+     */
+    public Result<List<CancelResult>, DomainError> cancelBatch(
+        Project project,
+        List<String> serviceNames,
+        boolean all,
+        Optional<String> profile
+    ) {
+        Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(serviceNames, "serviceNames must not be null");
+        Objects.requireNonNull(profile, "profile must not be null");
+
+        Result<Unit, DomainError> valid = TargetScope.validateSelectors("build --cancel", serviceNames, all, profile, false);
+        if (valid.isErr()) {
+            return valid.castError();
+        }
+
+        List<String> targets = new ArrayList<>();
+        if (profile.isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes = TargetScope.resolveProfileServices(project, profile.get());
+            if (profRes.isErr()) {
+                return profRes.castError();
+            }
+            for (ServiceDefinition svc : ((Result.Ok<List<ServiceDefinition>, DomainError>) profRes).value()) {
+                targets.add(svc.name());
+            }
+        } else if (!serviceNames.isEmpty()) {
+            Set<String> dedup = new LinkedHashSet<>(serviceNames);
+            for (String name : dedup) {
+                if (project.service(name).isEmpty()) {
+                    return Result.err(unknownServiceError(project, name));
+                }
+                targets.add(name);
+            }
+        } else {
+            for (ServiceDefinition svc : project.services().values()) {
+                Result<RecordWithLiveness, DomainError> stateRes = readBuildRunWithLiveness(project.name(), svc.name());
+                if (stateRes.isErr()) {
+                    return stateRes.castError();
+                }
+                RecordWithLiveness state = ((Result.Ok<RecordWithLiveness, DomainError>) stateRes).value();
+                CancelPlan plan = BuildEngine.planCancel(svc.name(), state.record(), state.pidAlive());
+                if (plan instanceof CancelPlan.StopAndMarkFailed
+                    || (all && plan instanceof CancelPlan.ClearUnknownAsFailed)) {
+                    targets.add(svc.name());
+                }
+            }
+        }
+
+        if (targets.isEmpty()) {
+            return Result.ok(List.of());
+        }
+
+        List<Result<CancelResult, DomainError>> results = ParallelBatch.run(
+            targets,
+            DEFAULT_MAX_CONCURRENCY,
+            svcName -> cancel(project, svcName)
+        );
+        List<CancelResult> out = new ArrayList<>(results.size());
+        for (Result<CancelResult, DomainError> res : results) {
+            if (res.isErr()) {
+                return res.castError();
+            }
+            out.add(((Result.Ok<CancelResult, DomainError>) res).value());
+        }
+        return Result.ok(List.copyOf(out));
     }
 
     /**
@@ -428,18 +532,22 @@ public final class BuildShell {
         return Optional.empty();
     }
 
-    private Result<List<ServiceDefinition>, DomainError> resolveBuildTargets(Project project, List<String> requested) {
-        if (!requested.isEmpty()) {
-            Set<String> dedup = new LinkedHashSet<>(requested);
-            List<ServiceDefinition> targets = new ArrayList<>(dedup.size());
-            for (String svcName : dedup) {
-                Optional<ServiceDefinition> svcOpt = project.service(svcName);
-                if (svcOpt.isEmpty()) {
-                    return Result.err(unknownServiceError(project, svcName));
-                }
-                targets.add(svcOpt.get());
-            }
-            return Result.ok(targets);
+    private record ResolvedBuildTargets(List<ServiceDefinition> targets, String scopeDescription) {}
+
+    private static Path normalizedBuildWorkingDir(ServiceDefinition service) {
+        return service.buildConfig()
+            .map(ServiceBuildConfig::workingDir)
+            .orElse(service.workingDir())
+            .toAbsolutePath()
+            .normalize();
+    }
+
+    private Result<ResolvedBuildTargets, DomainError> resolveBuildTargets(Project project, BuildRequest request) {
+        Result<Unit, DomainError> valid = TargetScope.validateSelectors(
+            "build", request.serviceNames(), request.all(), request.profile(), false
+        );
+        if (valid.isErr()) {
+            return valid.castError();
         }
 
         Result<RoutingTable, DomainError> routingRes = routingShell.showRoutes(project);
@@ -447,13 +555,46 @@ public final class BuildShell {
             return Result.err(err);
         }
         RoutingTable table = ((Result.Ok<RoutingTable, DomainError>) routingRes).value();
+
         List<ServiceDefinition> targets = new ArrayList<>();
-        for (ServiceDefinition svc : project.services().values()) {
-            if (table.routeOf(svc.name()).orElse(Route.REMOTE) == Route.LOCAL && svc.buildConfig().isPresent()) {
-                targets.add(svc);
+        if (request.profile().isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes =
+                TargetScope.resolveProfileServices(project, request.profile().get());
+            if (profRes.isErr()) {
+                return profRes.castError();
+            }
+            for (ServiceDefinition svc : ((Result.Ok<List<ServiceDefinition>, DomainError>) profRes).value()) {
+                if (svc.buildConfig().isPresent()) {
+                    targets.add(svc);
+                }
+            }
+        } else if (!request.serviceNames().isEmpty()) {
+            Set<String> dedup = new LinkedHashSet<>(request.serviceNames());
+            for (String svcName : dedup) {
+                Optional<ServiceDefinition> svcOpt = project.service(svcName);
+                if (svcOpt.isEmpty()) {
+                    return Result.err(unknownServiceError(project, svcName));
+                }
+                targets.add(svcOpt.get());
+            }
+        } else if (request.all()) {
+            for (ServiceDefinition svc : project.services().values()) {
+                if (svc.buildConfig().isPresent()) {
+                    targets.add(svc);
+                }
+            }
+        } else {
+            for (ServiceDefinition svc : project.services().values()) {
+                if (table.routeOf(svc.name()).orElse(Route.REMOTE) == Route.LOCAL && svc.buildConfig().isPresent()) {
+                    targets.add(svc);
+                }
             }
         }
-        return Result.ok(targets);
+
+        String scopeDesc = TargetScope.describeScope(
+            project, table, request.serviceNames(), request.all(), request.profile(), targets.size(), "services"
+        );
+        return Result.ok(new ResolvedBuildTargets(List.copyOf(targets), scopeDesc));
     }
 
     private static DomainError unknownServiceError(Project project, String serviceName) {
@@ -466,17 +607,28 @@ public final class BuildShell {
 
     public record BuildRequest(
         List<String> serviceNames,
+        boolean all,
+        Optional<String> profile,
         boolean force,
-        Optional<Duration> timeout
+        Optional<Duration> timeout,
+        int jobs
     ) {
+        public BuildRequest(List<String> serviceNames, boolean force, Optional<Duration> timeout) {
+            this(serviceNames, false, Optional.empty(), force, timeout, DEFAULT_MAX_CONCURRENCY);
+        }
+
         public BuildRequest {
             serviceNames = List.copyOf(serviceNames);
+            Objects.requireNonNull(profile, "profile must not be null");
             Objects.requireNonNull(timeout, "timeout must not be null");
             timeout.ifPresent(d -> {
                 if (d.isNegative() || d.isZero()) {
                     throw new IllegalArgumentException("Build timeout must be positive");
                 }
             });
+            if (jobs < 1) {
+                throw new IllegalArgumentException("Build jobs must be >= 1: " + jobs);
+            }
         }
     }
 
@@ -498,9 +650,32 @@ public final class BuildShell {
         }
     }
 
-    public record BuildResult(List<BuildServiceOutcome> outcomes) {
+    public record BuildServiceFailure(String service, DomainError error) {
+        public BuildServiceFailure {
+            if (service == null || service.isBlank()) {
+                throw new IllegalArgumentException("service must be non-blank");
+            }
+            Objects.requireNonNull(error, "error must not be null");
+        }
+    }
+
+    public record BuildResult(
+        List<BuildServiceOutcome> outcomes,
+        List<BuildServiceFailure> failures,
+        String scopeDescription
+    ) {
+        public BuildResult(List<BuildServiceOutcome> outcomes) {
+            this(outcomes, List.of(), "");
+        }
+
         public BuildResult {
             outcomes = List.copyOf(outcomes);
+            failures = List.copyOf(failures);
+            Objects.requireNonNull(scopeDescription, "scopeDescription must not be null");
+        }
+
+        public boolean hasFailures() {
+            return !failures.isEmpty();
         }
     }
 

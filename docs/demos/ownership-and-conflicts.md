@@ -7,6 +7,7 @@ Verifies 'never kill what you do not own': Unmanaged IDE Service reuse on start,
 
 ```console
 $ procomp start pricing
+Scope: Explicit selection (1 service)
 pricing: reused UNMANAGED (IDE) [PID 10000, HEALTHY]
   note: route remains REMOTE (run 'procomp route pricing local' to route locally)
 Summary: 0 started, 1 reused.
@@ -26,6 +27,7 @@ Total RSS: 142 MB (1 service)
 
 ```console
 $ procomp stop pricing
+Scope: Explicit selection (1 services)
 pricing: spared Unmanaged (IDE) Process (PID 10000)
 Summary: 0 stopped, 1 Unmanaged spared.
 

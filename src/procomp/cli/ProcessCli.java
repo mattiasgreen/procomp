@@ -33,9 +33,32 @@ public final class ProcessCli {
 
     public sealed interface Action permits Action.Inspect, Action.Start, Action.Stop, Action.Restart {
         record Inspect(String serviceName, boolean json) implements Action {}
-        record Start(List<String> services, boolean detach, Duration timeout) implements Action {}
-        record Stop(List<String> services, boolean all, boolean killConflict) implements Action {}
-        record Restart(List<String> services, boolean detach, Duration timeout) implements Action {}
+
+        record Start(
+            List<String> services,
+            boolean all,
+            java.util.Optional<String> profile,
+            boolean detach,
+            Duration timeout,
+            int jobs
+        ) implements Action {}
+
+        record Stop(
+            List<String> services,
+            boolean all,
+            java.util.Optional<String> profile,
+            boolean killConflict,
+            int jobs
+        ) implements Action {}
+
+        record Restart(
+            List<String> services,
+            boolean all,
+            java.util.Optional<String> profile,
+            boolean detach,
+            Duration timeout,
+            int jobs
+        ) implements Action {}
     }
 
     private ProcessCli() {}
@@ -53,40 +76,85 @@ public final class ProcessCli {
     private static Result<Action, String> parseStop(List<String> args) {
         boolean all = false;
         boolean killConflict = false;
+        java.util.Optional<String> profile = java.util.Optional.empty();
+        int jobs = StopRequest.DEFAULT_JOBS;
         List<String> services = new ArrayList<>();
 
-        for (String arg : args) {
-            switch (arg) {
-                case "--all" -> all = true;
-                case "--kill-conflict" -> killConflict = true;
-                default -> {
-                    if (arg.startsWith("-")) {
-                        return Result.err(
-                            "Unknown option '" + arg + "' for 'stop'. Usage: procomp stop [service...] [--all] [--kill-conflict]"
-                        );
-                    }
-                    if (arg.isBlank()) {
-                        return Result.err("Service name must not be blank.");
-                    }
-                    services.add(arg);
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("--kill-conflict".equals(arg)) {
+                killConflict = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes instanceof Result.Err<CliFormat.ParsedOption<String>, String>(String msg)) {
+                    return Result.err(msg);
                 }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = java.util.Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes instanceof Result.Err<CliFormat.ParsedOption<Integer>, String>(String msg)) {
+                    return Result.err(msg);
+                }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
+            } else if (arg.startsWith("-")) {
+                return Result.err(
+                    "Unknown option '" + arg + "' for 'stop'. Usage: procomp stop [service...] [--all] [--profile <name>] [--kill-conflict] [-j|--jobs <n>]"
+                );
+            } else {
+                if (arg.isBlank()) {
+                    return Result.err("Service name must not be blank.");
+                }
+                services.add(arg);
             }
         }
         if (killConflict && services.isEmpty()) {
             return Result.err("Option '--kill-conflict' requires one or more explicit <service> arguments.");
         }
-        return Result.ok(new Action.Stop(services, all, killConflict));
+        if (profile.isPresent() && all) {
+            return Result.err("Options '--profile' and '--all' are mutually exclusive for 'stop'.");
+        }
+        if (profile.isPresent() && !services.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit <service> arguments for 'stop'.");
+        }
+        return Result.ok(new Action.Stop(services, all, profile, killConflict, jobs));
     }
 
     private static Result<Action, String> parseStart(List<String> args) {
+        boolean all = false;
+        java.util.Optional<String> profile = java.util.Optional.empty();
         boolean detach = false;
         Duration timeout = StartRequest.DEFAULT_TIMEOUT;
+        int jobs = StartRequest.DEFAULT_JOBS;
         List<String> services = new ArrayList<>();
 
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if ("-d".equals(arg) || "--detach".equals(arg)) {
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("-d".equals(arg) || "--detach".equals(arg)) {
                 detach = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes instanceof Result.Err<CliFormat.ParsedOption<String>, String>(String msg)) {
+                    return Result.err(msg);
+                }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = java.util.Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes instanceof Result.Err<CliFormat.ParsedOption<Integer>, String>(String msg)) {
+                    return Result.err(msg);
+                }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
             } else if (CliFormat.isTimeoutOption(arg)) {
                 Result<CliFormat.ParsedOption<Duration>, String> tRes = CliFormat.parseTimeoutOption(args, i);
                 if (tRes instanceof Result.Err<CliFormat.ParsedOption<Duration>, String>(String msg)) {
@@ -97,7 +165,7 @@ public final class ProcessCli {
                 i = opt.nextIndex();
             } else if (arg.startsWith("-")) {
                 return Result.err(
-                    "Unknown option '" + arg + "' for 'start'. Usage: procomp start [service...] [-d|--detach] [--timeout <seconds>]"
+                    "Unknown option '" + arg + "' for 'start'. Usage: procomp start [service...] [--all] [--profile <name>] [-d|--detach] [-j|--jobs <n>] [--timeout <seconds>]"
                 );
             } else {
                 if (arg.isBlank()) {
@@ -106,18 +174,48 @@ public final class ProcessCli {
                 services.add(arg);
             }
         }
-        return Result.ok(new Action.Start(services, detach, timeout));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'start'.");
+        }
+        if (profile.isPresent() && !services.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit <service> arguments for 'start'.");
+        }
+        if (all && !services.isEmpty()) {
+            return Result.err("Option '--all' cannot be combined with explicit <service> arguments for 'start'.");
+        }
+        return Result.ok(new Action.Start(services, all, profile, detach, timeout, jobs));
     }
 
     private static Result<Action, String> parseRestart(List<String> args) {
+        boolean all = false;
+        java.util.Optional<String> profile = java.util.Optional.empty();
         boolean detach = false;
         Duration timeout = RestartRequest.DEFAULT_TIMEOUT;
+        int jobs = RestartRequest.DEFAULT_JOBS;
         List<String> services = new ArrayList<>();
 
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if ("-d".equals(arg) || "--detach".equals(arg)) {
+            if ("--all".equals(arg)) {
+                all = true;
+            } else if ("-d".equals(arg) || "--detach".equals(arg)) {
                 detach = true;
+            } else if (CliFormat.isProfileOption(arg)) {
+                Result<CliFormat.ParsedOption<String>, String> pRes = CliFormat.parseProfileOption(args, i);
+                if (pRes instanceof Result.Err<CliFormat.ParsedOption<String>, String>(String msg)) {
+                    return Result.err(msg);
+                }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<String>, String>) pRes).value();
+                profile = java.util.Optional.of(opt.value());
+                i = opt.nextIndex();
+            } else if (CliFormat.isJobsOption(arg)) {
+                Result<CliFormat.ParsedOption<Integer>, String> jRes = CliFormat.parseJobsOption(args, i);
+                if (jRes instanceof Result.Err<CliFormat.ParsedOption<Integer>, String>(String msg)) {
+                    return Result.err(msg);
+                }
+                var opt = ((Result.Ok<CliFormat.ParsedOption<Integer>, String>) jRes).value();
+                jobs = opt.value();
+                i = opt.nextIndex();
             } else if (CliFormat.isTimeoutOption(arg)) {
                 Result<CliFormat.ParsedOption<Duration>, String> tRes = CliFormat.parseTimeoutOption(args, i);
                 if (tRes instanceof Result.Err<CliFormat.ParsedOption<Duration>, String>(String msg)) {
@@ -128,7 +226,7 @@ public final class ProcessCli {
                 i = opt.nextIndex();
             } else if (arg.startsWith("-")) {
                 return Result.err(
-                    "Unknown option '" + arg + "' for 'restart'. Usage: procomp restart [service...] [-d|--detach] [--timeout <seconds>]"
+                    "Unknown option '" + arg + "' for 'restart'. Usage: procomp restart [service...] [--all] [--profile <name>] [-d|--detach] [-j|--jobs <n>] [--timeout <seconds>]"
                 );
             } else {
                 if (arg.isBlank()) {
@@ -137,7 +235,13 @@ public final class ProcessCli {
                 services.add(arg);
             }
         }
-        return Result.ok(new Action.Restart(services, detach, timeout));
+        if (all && profile.isPresent()) {
+            return Result.err("Options '--all' and '--profile' are mutually exclusive for 'restart'.");
+        }
+        if (profile.isPresent() && !services.isEmpty()) {
+            return Result.err("Option '--profile' cannot be combined with explicit <service> arguments for 'restart'.");
+        }
+        return Result.ok(new Action.Restart(services, all, profile, detach, timeout, jobs));
     }
 
     private static Result<Action, String> parseInspect(List<String> args) {
@@ -165,21 +269,50 @@ public final class ProcessCli {
 
     static int execute(Action action, Project project, CliRuntime runtime) {
         return switch (action) {
-            case Action.Start(List<String> services, boolean detach, Duration timeout) -> runtime.handleResult(
-                runtime.processShell().flatMap(shell -> shell.start(project, new StartRequest(services, detach, timeout))),
-                result -> renderStartResult(result, runtime.out())
-            );
-            case Action.Stop(List<String> services, boolean all, boolean killConflict) -> runtime.handleResult(
-                runtime.processShell().flatMap(shell -> shell.stop(
-                    project,
-                    new StopRequest(services, all, killConflict, StopRequest.DEFAULT_GRACEFUL_TIMEOUT)
-                )),
-                result -> renderStopResult(result, runtime.out())
-            );
-            case Action.Restart(List<String> services, boolean detach, Duration timeout) -> runtime.handleResult(
-                runtime.processShell().flatMap(shell -> shell.restart(project, new RestartRequest(services, detach, timeout))),
-                result -> renderRestartResult(result, runtime.out())
-            );
+            case Action.Start s -> {
+                Result<StartResult, procomp.core.common.DomainError> res = runtime.processShell()
+                    .flatMap(shell -> shell.start(
+                        project,
+                        new StartRequest(s.services(), s.all(), s.profile(), s.detach(), s.timeout(), s.jobs())
+                    ));
+                if (res instanceof Result.Err<StartResult, procomp.core.common.DomainError>(var err)) {
+                    runtime.err().println("Error: " + err.format());
+                    yield 1;
+                }
+                StartResult result = ((Result.Ok<StartResult, procomp.core.common.DomainError>) res).value();
+                renderStartResult(result, runtime.out());
+                yield result.hasFailures() ? 1 : 0;
+            }
+            case Action.Stop s -> {
+                Result<StopResult, procomp.core.common.DomainError> res = runtime.processShell()
+                    .flatMap(shell -> shell.stop(
+                        project,
+                        new StopRequest(s.services(), s.all(), s.profile(), s.killConflict(), StopRequest.DEFAULT_GRACEFUL_TIMEOUT, s.jobs())
+                    ));
+                if (res instanceof Result.Err<StopResult, procomp.core.common.DomainError>(var err)) {
+                    runtime.err().println("Error: " + err.format());
+                    yield 1;
+                }
+                StopResult result = ((Result.Ok<StopResult, procomp.core.common.DomainError>) res).value();
+                renderStopResult(result, runtime.out());
+                yield result.hasFailures() ? 1 : 0;
+            }
+            case Action.Restart r -> {
+                Result<RestartResult, procomp.core.common.DomainError> res = runtime.processShell()
+                    .flatMap(shell -> shell.restart(
+                        project,
+                        new RestartRequest(
+                            r.services(), r.all(), r.profile(), r.detach(), r.timeout(), RestartRequest.DEFAULT_GRACEFUL_TIMEOUT, r.jobs()
+                        )
+                    ));
+                if (res instanceof Result.Err<RestartResult, procomp.core.common.DomainError>(var err)) {
+                    runtime.err().println("Error: " + err.format());
+                    yield 1;
+                }
+                RestartResult result = ((Result.Ok<RestartResult, procomp.core.common.DomainError>) res).value();
+                renderRestartResult(result, runtime.out());
+                yield result.hasFailures() ? 1 : 0;
+            }
             case Action.Inspect(String serviceName, boolean json) -> runtime.handleResult(
                 runtime.processShell().flatMap(shell -> shell.inspect(project, serviceName)),
                 report -> {
@@ -208,7 +341,10 @@ public final class ProcessCli {
     }
 
     private static void renderStartResult(StartResult result, PrintWriter out) {
-        if (result.outcomes().isEmpty()) {
+        if (!result.scopeDescription().isBlank()) {
+            out.println("Scope: " + result.scopeDescription());
+        }
+        if (result.outcomes().isEmpty() && result.failures().isEmpty()) {
             out.println("No Services routed LOCAL in the Routing Table — nothing to start.");
             out.println("Use 'procomp route <service> local' or 'procomp profile use <name>' to select a LOCAL slice.");
             return;
@@ -230,11 +366,19 @@ public final class ProcessCli {
                 out.println("  note: route remains REMOTE (run 'procomp route " + item.service() + " local' to route locally)");
             }
         }
-        out.println("Summary: " + spawned + " started, " + reused + " reused" + (result.detached() ? " (detached)." : "."));
+        for (procomp.shell.ProcessShell.TargetFailure fail : result.failures()) {
+            out.println(fail.service() + ": FAILED [" + fail.error().code() + "] " + fail.error().message());
+        }
+        out.println("Summary: " + spawned + " started, " + reused + " reused"
+            + (result.failures().isEmpty() ? "" : ", " + result.failures().size() + " failed")
+            + (result.detached() ? " (detached)." : "."));
     }
 
     private static void renderRestartResult(RestartResult result, PrintWriter out) {
-        if (result.outcomes().isEmpty()) {
+        if (!result.scopeDescription().isBlank()) {
+            out.println("Scope: " + result.scopeDescription());
+        }
+        if (result.outcomes().isEmpty() && result.failures().isEmpty()) {
             out.println("No running Managed Services — nothing to restart.");
             return;
         }
@@ -260,6 +404,9 @@ public final class ProcessCli {
                 }
             }
         }
+        for (procomp.shell.ProcessShell.TargetFailure fail : result.failures()) {
+            out.println(fail.service() + ": FAILED [" + fail.error().code() + "] " + fail.error().message());
+        }
         StringBuilder summary = new StringBuilder();
         summary.append("Summary: ").append(restarted).append(" restarted");
         if (spawned > 0) {
@@ -268,11 +415,17 @@ public final class ProcessCli {
         if (sparedUnmanaged > 0) {
             summary.append(", ").append(sparedUnmanaged).append(" Unmanaged spared");
         }
+        if (!result.failures().isEmpty()) {
+            summary.append(", ").append(result.failures().size()).append(" failed");
+        }
         summary.append(result.detached() ? " (detached)." : ".");
         out.println(summary);
     }
 
     private static void renderStopResult(StopResult result, PrintWriter out) {
+        if (!result.scopeDescription().isBlank()) {
+            out.println("Scope: " + result.scopeDescription());
+        }
         int stopped = 0;
         int sparedUnmanaged = 0;
         for (StopServiceOutcome item : result.outcomes()) {
@@ -298,6 +451,9 @@ public final class ProcessCli {
                 case ALREADY_STOPPED -> { /* omit noise for already stopped services unless needed */ }
             }
         }
+        for (procomp.shell.ProcessShell.TargetFailure fail : result.failures()) {
+            out.println(fail.service() + ": FAILED [" + fail.error().code() + "] " + fail.error().message());
+        }
         String gwPidText = result.gatewayPid().map(p -> " (PID " + p + ")").orElse("");
         switch (result.gatewayOutcome()) {
             case LEFT_RUNNING ->
@@ -310,7 +466,16 @@ public final class ProcessCli {
                 out.println("Gateway: spared non-Managed Gateway" + gwPidText);
             case NOT_RUNNING -> { }
         }
-        out.println("Summary: " + stopped + " stopped" + (sparedUnmanaged > 0 ? ", " + sparedUnmanaged + " Unmanaged spared." : "."));
+        StringBuilder summary = new StringBuilder();
+        summary.append("Summary: ").append(stopped).append(" stopped");
+        if (sparedUnmanaged > 0) {
+            summary.append(", ").append(sparedUnmanaged).append(" Unmanaged spared");
+        }
+        if (!result.failures().isEmpty()) {
+            summary.append(", ").append(result.failures().size()).append(" failed");
+        }
+        summary.append(".");
+        out.println(summary);
     }
 
     static void renderInspectText(InspectionReport report, PrintWriter out) {

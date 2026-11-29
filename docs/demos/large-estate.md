@@ -29,6 +29,7 @@ Sync Status:     IN_SYNC
 
 ```console
 $ procomp start
+Scope: LOCAL slice (matches profile 'checkout-slice', 8 services)
 svc-01: spawned MANAGED (procomp) [PID 10001, HEALTHY]
 svc-02: spawned MANAGED (procomp) [PID 10002, HEALTHY]
 svc-03: spawned MANAGED (procomp) [PID 10003, HEALTHY]

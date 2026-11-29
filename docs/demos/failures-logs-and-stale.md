@@ -16,6 +16,7 @@ $ procomp gateway reconcile
 Gateway: reconciled 4 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC)
 
 $ procomp start
+Scope: LOCAL slice (matches profile 'orders-local', 3 services)
 broker: spawned MANAGED (procomp) [PID 10001, HEALTHY]
 orders: spawned MANAGED (procomp) [PID 10002, HEALTHY]
 notifications: spawned MANAGED (procomp) [PID 10003, HEALTHY]
@@ -50,6 +51,7 @@ Total RSS: 352 MB (2 services + Gateway)
 
 ```console
 $ procomp start orders
+Scope: Explicit selection (1 service)
 orders: spawned MANAGED (procomp) [PID 10004, HEALTHY]
 Summary: 1 started, 0 reused.
 

@@ -22,9 +22,24 @@ public final class BuildCliTest {
 
     public static void testParseRejectsMutuallyExclusiveAndInvalidFlags() {
         Assert.assertErr(BuildCli.parse(List.of("--force", "--cancel", "orders")), "force+cancel invalid");
-        Assert.assertErr(BuildCli.parse(List.of("--cancel")), "cancel requires explicit service");
         Assert.assertErr(BuildCli.parse(List.of("--cancel", "--timeout", "10", "orders")), "cancel+timeout invalid");
+        Assert.assertErr(BuildCli.parse(List.of("--all", "--profile", "core")), "all+profile invalid");
+        Assert.assertErr(BuildCli.parse(List.of("--profile", "core", "orders")), "profile+explicit invalid");
+        Assert.assertErr(BuildCli.parse(List.of("--all", "orders")), "all+explicit invalid");
+        Assert.assertErr(BuildCli.parse(List.of("--jobs", "0")), "jobs must be >= 1");
         Assert.assertErr(BuildCli.parse(List.of("--bogus")), "unknown flag");
+
+        BuildCli.Action bareCancel = Assert.assertOk(BuildCli.parse(List.of("--cancel")), "bare cancel valid");
+        Assert.assertTrue(bareCancel instanceof BuildCli.Action.Cancel, "expected Action.Cancel");
+
+        BuildCli.Action profBuild = Assert.assertOk(
+            BuildCli.parse(List.of("--profile", "core", "-j", "4")),
+            "parse profile+jobs build"
+        );
+        Assert.assertTrue(profBuild instanceof BuildCli.Action.Build, "expected Action.Build");
+        var pb = (BuildCli.Action.Build) profBuild;
+        Assert.assertEquals(Optional.of("core"), pb.profile(), "profile");
+        Assert.assertEquals(4, pb.jobs(), "jobs");
 
         BuildCli.Action buildAction = Assert.assertOk(
             BuildCli.parse(List.of("orders", "--force", "--timeout", "30", "--json")),
