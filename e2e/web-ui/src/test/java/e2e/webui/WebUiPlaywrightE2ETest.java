@@ -567,19 +567,21 @@ final class WebUiPlaywrightE2ETest {
                 page.unroute("**/api/services/stop");
                 page.unroute("**/api/gateway/reconcile");
 
-                // 5. Explicit Refresh shows "Running Discovery" while in flight and hides when done
+                // 5. Explicit Refresh shows the Refresh button spinner (sole refresh indicator) while in flight and hides when done
                 List<Route> pendingStatuses = new ArrayList<>();
-                page.route("**/api/status", pendingStatuses::add);
+                page.route("**/api/status**", pendingStatuses::add);
 
                 page.locator("#btn-refresh").click();
-                assertThat(progressStrip).isVisible();
-                assertThat(progressTitle).hasText("Running Discovery");
-                assertThat(progressList).containsText("Running Discovery…");
+                assertThat(page.locator("#refresh-spinner")).isVisible();
+                assertThat(page.locator("#btn-refresh")).isDisabled();
+                assertThat(progressStrip).isHidden();
 
                 while (!pendingStatuses.isEmpty()) {
                     pendingStatuses.removeFirst().resume();
                 }
-                page.unroute("**/api/status");
+                page.unroute("**/api/status**");
+                assertThat(page.locator("#refresh-spinner")).isHidden();
+                assertThat(page.locator("#btn-refresh")).isEnabled();
                 assertThat(progressStrip).isHidden();
             }
         }
@@ -667,8 +669,8 @@ final class WebUiPlaywrightE2ETest {
                 page.navigate(host.baseUrl());
 
                 // LOCAL-routed services (broker, orders, notifications) are sorted above REMOTE (pricing)
-                assertThat(page.locator("#services-tbody tr").first().locator("td:first-child")).hasText("broker");
-                assertThat(page.locator("#services-tbody tr").last().locator("td:first-child")).hasText("pricing");
+                assertThat(page.locator("#services-tbody tr").first().locator("td.service-name-cell")).hasText("broker");
+                assertThat(page.locator("#services-tbody tr").last().locator("td.service-name-cell")).hasText("pricing");
 
                 // LOCAL only chip collapses table to the 3 LOCAL services
                 page.locator("#btn-services-local-only").click();
@@ -740,13 +742,16 @@ final class WebUiPlaywrightE2ETest {
     private void clickHealthMenuAction(Locator row, String actionName) {
         row.locator("button[data-pill='health']").click();
         page.locator("#pill-action-menu")
-            .getByRole(com.microsoft.playwright.options.AriaRole.MENUITEM, new Locator.GetByRoleOptions().setName(actionName))
+            .getByRole(
+                com.microsoft.playwright.options.AriaRole.MENUITEM,
+                new Locator.GetByRoleOptions().setName(actionName).setExact(true)
+            )
             .click();
     }
 
     private Locator serviceRow(String serviceName) {
         return page.locator("#services-tbody tr").filter(
-            new Locator.FilterOptions().setHas(page.locator("td:first-child", new Page.LocatorOptions().setHasText(serviceName)))
+            new Locator.FilterOptions().setHas(page.locator("td.service-name-cell", new Page.LocatorOptions().setHasText(serviceName)))
         );
     }
 }
