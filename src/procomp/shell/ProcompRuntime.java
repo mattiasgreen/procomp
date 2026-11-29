@@ -4,6 +4,7 @@ import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.shell.ports.Clock;
 import procomp.shell.ports.ConfigSource;
+import procomp.shell.ports.DiagnosticStore;
 import procomp.shell.ports.GitHooksStore;
 import procomp.shell.ports.GitRepositoryReader;
 import procomp.shell.ports.HttpClient;
@@ -33,6 +34,7 @@ public final class ProcompRuntime {
     private final Optional<GitHooksStore> gitHooksStore;
     private final Optional<GitRepositoryReader> gitRepositoryReader;
     private final Optional<Clock> clock;
+    private final DiagnosticStore diagnosticStore;
     private final ProgressObserver observer;
     private final OperationCoordinator coordinator;
 
@@ -46,6 +48,7 @@ public final class ProcompRuntime {
     private Optional<GatewayShell> gatewayShell = Optional.empty();
     private Optional<GitHooksShell> gitHooksShell = Optional.empty();
     private Optional<StatusShell> statusShell = Optional.empty();
+    private Optional<DiagnosticShell> diagnosticShell = Optional.empty();
 
     private ProcompRuntime(
         Optional<ConfigSource> configSource,
@@ -57,6 +60,7 @@ public final class ProcompRuntime {
         Optional<GitHooksStore> gitHooksStore,
         Optional<GitRepositoryReader> gitRepositoryReader,
         Optional<Clock> clock,
+        DiagnosticStore diagnosticStore,
         ProgressObserver observer,
         OperationCoordinator coordinator
     ) {
@@ -69,6 +73,7 @@ public final class ProcompRuntime {
         this.gitHooksStore = gitHooksStore;
         this.gitRepositoryReader = gitRepositoryReader;
         this.clock = clock;
+        this.diagnosticStore = Objects.requireNonNull(diagnosticStore, "diagnosticStore must not be null");
         this.observer = Objects.requireNonNull(observer, "observer must not be null");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
     }
@@ -93,6 +98,7 @@ public final class ProcompRuntime {
             gitHooksStore,
             gitRepositoryReader,
             clock,
+            diagnosticStore,
             newObserver,
             coordinator
         );
@@ -104,6 +110,14 @@ public final class ProcompRuntime {
 
     public ProgressObserver observer() {
         return observer;
+    }
+
+    public DiagnosticStore diagnosticStore() {
+        return diagnosticStore;
+    }
+
+    public Optional<StateStore> stateStore() {
+        return stateStore;
     }
 
     public Optional<Clock> clock() {
@@ -311,6 +325,16 @@ public final class ProcompRuntime {
         return Result.ok(statusShell.get());
     }
 
+    public synchronized Result<DiagnosticShell, DomainError> diagnosticShell() {
+        if (clock.isEmpty()) {
+            return Result.err(missingPorts("DiagnosticShell", List.of("Clock")));
+        }
+        if (diagnosticShell.isEmpty()) {
+            diagnosticShell = Optional.of(new DiagnosticShell(diagnosticStore, clock.get()));
+        }
+        return Result.ok(diagnosticShell.get());
+    }
+
     private Optional<DomainError> checkLifecyclePorts(String shellName) {
         List<String> missing = new ArrayList<>();
         if (stateStore.isEmpty()) {
@@ -352,6 +376,7 @@ public final class ProcompRuntime {
         private Optional<GitHooksStore> gitHooksStore = Optional.empty();
         private Optional<GitRepositoryReader> gitRepositoryReader = Optional.empty();
         private Optional<Clock> clock = Optional.empty();
+        private DiagnosticStore diagnosticStore = DiagnosticStore.noop();
         private ProgressObserver observer = ProgressObserver.noop();
 
         private Builder() {}
@@ -401,6 +426,11 @@ public final class ProcompRuntime {
             return this;
         }
 
+        public Builder diagnosticStore(DiagnosticStore diagnosticStore) {
+            this.diagnosticStore = Objects.requireNonNull(diagnosticStore, "diagnosticStore must not be null");
+            return this;
+        }
+
         public Builder observer(ProgressObserver observer) {
             this.observer = Objects.requireNonNull(observer, "observer must not be null");
             return this;
@@ -417,6 +447,7 @@ public final class ProcompRuntime {
                 gitHooksStore,
                 gitRepositoryReader,
                 clock,
+                diagnosticStore,
                 observer,
                 new OperationCoordinator()
             );

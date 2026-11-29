@@ -302,7 +302,7 @@
       </section>
     </main>
 
-    <!-- Expandable CLI Command History Panel -->
+    <!-- Expandable History & Diagnostics Panel -->
     <section
       id="cli-history-panel"
       class="cli-history-panel"
@@ -312,21 +312,78 @@
     >
       <div class="cli-history-header">
         <div class="cli-history-title-group">
-          <h2 class="section-title">CLI Command History</h2>
+          <div class="history-tabs" role="tablist" aria-label="History views">
+            <button id="tab-cli-history" type="button" role="tab" class="history-tab active" aria-selected="true" data-history-tab="cli">
+              CLI History
+            </button>
+            <button id="tab-os-commands" type="button" role="tab" class="history-tab" aria-selected="false" data-history-tab="commands">
+              OS Commands
+            </button>
+            <button id="tab-diagnostics" type="button" role="tab" class="history-tab" aria-selected="false" data-history-tab="diagnostics">
+              Diagnostics
+            </button>
+          </div>
           <span id="cli-history-summary" class="mono muted">0 commands</span>
         </div>
         <div class="cli-history-actions">
-          <button id="btn-copy-cli-history" type="button" class="btn btn-secondary btn-sm" title="Copy all commands in chronological order">
-            Copy All
-          </button>
-          <button id="btn-clear-cli-history" type="button" class="btn btn-secondary btn-sm">Clear</button>
+          <div id="cli-history-tab-actions" class="cli-history-actions">
+            <button id="btn-copy-cli-history" type="button" class="btn btn-secondary btn-sm" title="Copy all commands in chronological order">
+              Copy All
+            </button>
+            <button id="btn-clear-cli-history" type="button" class="btn btn-secondary btn-sm">Clear</button>
+          </div>
+          <div id="diag-commands-actions" class="cli-history-actions" hidden>
+            <label class="diag-checkbox-label">
+              <input id="chk-diag-probes" type="checkbox" />
+              <span>Show internal probes</span>
+            </label>
+            <select id="sel-diag-shell" class="diag-select" aria-label="Shell dialect">
+              <option value="powershell">PowerShell</option>
+              <option value="bash">Bash</option>
+              <option value="raw">Raw</option>
+            </select>
+            <button id="btn-diag-commands-refresh" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+          <div id="diag-logs-actions" class="cli-history-actions" hidden>
+            <select id="sel-diag-category" class="diag-select" aria-label="Diagnostic category">
+              <option value="">All categories</option>
+              <option value="session">session</option>
+              <option value="config">config</option>
+              <option value="discovery">discovery</option>
+              <option value="process">process</option>
+              <option value="build">build</option>
+              <option value="routing">routing</option>
+              <option value="gateway">gateway</option>
+              <option value="state">state</option>
+              <option value="web">web</option>
+              <option value="git">git</option>
+            </select>
+            <button id="btn-diag-logs-refresh" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
           <button id="btn-close-cli-history" type="button" class="btn-icon" aria-label="Close CLI command history" title="Close">&times;</button>
         </div>
       </div>
-      <div id="cli-history-empty" class="cli-history-empty muted" hidden>
-        No CLI commands recorded yet.
+
+      <div id="pane-cli-history">
+        <div id="cli-history-empty" class="cli-history-empty muted" hidden>
+          No CLI commands recorded yet.
+        </div>
+        <ol id="cli-history-list" class="cli-history-list"></ol>
       </div>
-      <ol id="cli-history-list" class="cli-history-list"></ol>
+
+      <div id="pane-os-commands" hidden>
+        <div id="diag-commands-empty" class="cli-history-empty muted" hidden>
+          No OS commands recorded yet.
+        </div>
+        <ol id="diag-commands-list" class="cli-history-list"></ol>
+      </div>
+
+      <div id="pane-diagnostics" hidden>
+        <div id="diag-logs-empty" class="cli-history-empty muted" hidden>
+          No diagnostic events recorded yet.
+        </div>
+        <ol id="diag-logs-list" class="cli-history-list"></ol>
+      </div>
     </section>
 
     <!-- Persistent CLI Command Echo Footer -->

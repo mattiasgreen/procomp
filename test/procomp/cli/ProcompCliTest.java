@@ -165,8 +165,10 @@ public final class ProcompCliTest {
 
     public static void testVerboseFlagWritesDiagnosticsToStderrWithoutPollutingStdoutOrLeakingSecrets() {
         String secret = "super-secret-verbose-token-999";
+        String hostSecret = "super-secret-host-env-888";
         Path cwd = Path.of("C:/work/acme").toAbsolutePath().normalize();
         var configSource = new InMemoryConfigSource(cwd)
+            .withEnv("HOST_SECRET_VAR", hostSecret)
             .withFile(cwd.resolve(".env"), "TOP_SECRET=" + secret + "\n")
             .withFile(cwd.resolve("procomp.json"), """
                 {
@@ -174,7 +176,10 @@ public final class ProcompCliTest {
                   "envFiles": [".env"],
                   "defaults": {
                     "remoteUrlTemplate": "https://remote.example/{{service}}",
-                    "env": { "INLINE_SECRET": "%s" }
+                    "env": {
+                      "CONFIG_LITERAL": "from-procomp-json",
+                      "HOST_REF_SECRET": "${env:HOST_SECRET_VAR}"
+                    }
                   },
                   "runtimes": {
                     "java": {
@@ -193,7 +198,7 @@ public final class ProcompCliTest {
                     "orders": { "runtime": "java", "port": 18101, "workingDir": "." }
                   }
                 }
-                """.formatted(secret));
+                """);
         var stateStore = new InMemoryStateStore();
         var clock = new FakeClock(Instant.parse("2026-11-23T05:00:00Z"));
         var processRunner = new FakeProcessRunner(clock);
@@ -222,11 +227,16 @@ public final class ProcompCliTest {
         );
         Assert.assertEquals(0, startCode, "procomp -v start orders exits 0; err=" + startErr);
         String startDiag = startErr.toString();
-        Assert.assertContains(startDiag, "[+0.000s] [config]", "verbose stderr emits elapsed-time config diagnostic");
+        Assert.assertContains(startDiag, "2026-11-23T", "verbose stderr emits ISO-8601 timestamp");
+        Assert.assertContains(startDiag, "[config]", "verbose stderr emits config diagnostic");
         Assert.assertContains(startDiag, "[discovery]", "verbose stderr emits discovery diagnostics");
         Assert.assertContains(startDiag, "[process]", "verbose stderr emits process spawn diagnostics");
         Assert.assertContains(startDiag, "orders.jar", "verbose stderr shows resolved argv");
-        Assert.assertNotContains(startDiag, secret, "verbose stderr must NEVER leak secret values");
+        Assert.assertContains(startDiag, "from-procomp-json", "verbose stderr shows procomp.json literal env");
+        Assert.assertContains(startDiag, "<masked:.env>", "verbose stderr masks .env values");
+        Assert.assertContains(startDiag, "<masked:host-env:HOST_SECRET_VAR>", "verbose stderr masks ${env:...} values");
+        Assert.assertNotContains(startDiag, secret, "verbose stderr must NEVER leak .env secret values");
+        Assert.assertNotContains(startDiag, hostSecret, "verbose stderr must NEVER leak host env secret values");
         Assert.assertNotContains(startOut.toString(), "[config]", "stdout must not contain verbose diagnostics");
 
         // 2. Verbose flag AFTER subcommand on `status --json` must keep stdout valid JSON

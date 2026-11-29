@@ -2,6 +2,7 @@ package procomp.shell;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.gateway.GatewayDriftReport;
 import procomp.core.gateway.GatewayEngine;
 import procomp.core.gateway.GatewayPlan;
@@ -429,6 +430,7 @@ public final class GatewayShell {
             gateway.command(),
             workingDir,
             gateway.env().asMap(),
+            gateway.env().displayValues(),
             stdoutLog,
             stderrLog
         );
@@ -441,9 +443,17 @@ public final class GatewayShell {
         Result<HttpResponseData, DomainError> res = httpClient.get(uri, DEFAULT_ADMIN_TIMEOUT);
         long elapsedMs = Math.max(0L, Duration.between(start, clock.now()).toMillis());
         if (res instanceof Result.Err<HttpResponseData, DomainError>(DomainError err)) {
-            observer.diagnostic(
-                DiagnosticCategory.GATEWAY, "GET " + uri + " -> FAILED (" + err.message() + ", " + elapsedMs + "ms)"
-            );
+            observer.emit(new DiagnosticEvent.HttpExchange(
+                clock.now(),
+                observer.runId(),
+                procomp.core.diagnostics.DiagnosticCategory.GATEWAY,
+                Optional.of("gateway"),
+                "GET",
+                uri.toString(),
+                Optional.empty(),
+                elapsedMs,
+                Optional.of(err.message())
+            ));
             return Result.err(DomainError.of(
                 "GATEWAY_ADMIN_ERROR",
                 "Failed to query WireMock mappings at " + uri + ": " + err.message(),
@@ -451,9 +461,17 @@ public final class GatewayShell {
             ));
         }
         HttpResponseData resp = ((Result.Ok<HttpResponseData, DomainError>) res).value();
-        observer.diagnostic(
-            DiagnosticCategory.GATEWAY, "GET " + uri + " -> HTTP " + resp.statusCode() + " (" + elapsedMs + "ms)"
-        );
+        observer.emit(new DiagnosticEvent.HttpExchange(
+            clock.now(),
+            observer.runId(),
+            procomp.core.diagnostics.DiagnosticCategory.GATEWAY,
+            Optional.of("gateway"),
+            "GET",
+            uri.toString(),
+            Optional.of(resp.statusCode()),
+            elapsedMs,
+            Optional.empty()
+        ));
         if (!resp.is2xx()) {
             return Result.err(DomainError.of(
                 "GATEWAY_ADMIN_ERROR",

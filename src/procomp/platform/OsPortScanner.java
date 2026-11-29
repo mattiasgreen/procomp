@@ -2,8 +2,12 @@ package procomp.platform;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.diagnostics.CommandKind;
+import procomp.core.diagnostics.DiagnosticCategory;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.process.PortBinding;
 import procomp.shell.ports.PortScanner;
+import procomp.shell.ports.ProgressObserver;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -15,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -77,7 +82,13 @@ public final class OsPortScanner implements PortScanner {
 
     @Override
     public Result<Map<Integer, PortBinding>, DomainError> findListeners(Set<Integer> ports) {
+        return findListeners(ports, ProgressObserver.noop());
+    }
+
+    @Override
+    public Result<Map<Integer, PortBinding>, DomainError> findListeners(Set<Integer> ports, ProgressObserver observer) {
         Objects.requireNonNull(ports, "ports must not be null");
+        Objects.requireNonNull(observer, "observer must not be null");
         if (ports.isEmpty()) {
             return Result.ok(Map.of());
         }
@@ -91,9 +102,9 @@ public final class OsPortScanner implements PortScanner {
 
         if (os.contains("win")) {
             java.util.concurrent.CompletableFuture<Optional<String>> tcp4Future =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcp")));
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcp"), observer));
             java.util.concurrent.CompletableFuture<Optional<String>> tcp6Future =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcpv6")));
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcpv6"), observer));
             Optional<String> tcp4 = tcp4Future.join();
             Optional<String> tcp6 = tcp6Future.join();
             if (tcp4.isPresent()) {
@@ -105,24 +116,24 @@ public final class OsPortScanner implements PortScanner {
                 parseWindowsNetstatBatch(tcp6.get(), ports, found);
             }
         } else if (os.contains("mac") || os.contains("darwin")) {
-            Optional<String> lsof = runCommandQuiet(List.of("lsof", "-nP", "-iTCP", "-sTCP:LISTEN"));
+            Optional<String> lsof = runCommandQuiet(List.of("lsof", "-nP", "-iTCP", "-sTCP:LISTEN"), observer);
             if (lsof.isPresent()) {
                 osSnapshotSucceeded = true;
                 parsePosixLsofBatch(lsof.get(), ports, found);
             } else {
-                Optional<String> ss = runCommandQuiet(List.of("ss", "-tlnp"));
+                Optional<String> ss = runCommandQuiet(List.of("ss", "-tlnp"), observer);
                 if (ss.isPresent()) {
                     osSnapshotSucceeded = true;
                     parseLinuxSsBatch(ss.get(), ports, found);
                 }
             }
         } else {
-            Optional<String> ss = runCommandQuiet(List.of("ss", "-tlnp"));
+            Optional<String> ss = runCommandQuiet(List.of("ss", "-tlnp"), observer);
             if (ss.isPresent()) {
                 osSnapshotSucceeded = true;
                 parseLinuxSsBatch(ss.get(), ports, found);
             } else {
-                Optional<String> lsof = runCommandQuiet(List.of("lsof", "-nP", "-iTCP", "-sTCP:LISTEN"));
+                Optional<String> lsof = runCommandQuiet(List.of("lsof", "-nP", "-iTCP", "-sTCP:LISTEN"), observer);
                 if (lsof.isPresent()) {
                     osSnapshotSucceeded = true;
                     parsePosixLsofBatch(lsof.get(), ports, found);
@@ -455,8 +466,9 @@ public final class OsPortScanner implements PortScanner {
         }
     }
 
-    private static Optional<String> runCommandQuiet(List<String> command) {
+    private static Optional<String> runCommandQuiet(List<String> command, ProgressObserver observer) {
         Process p = null;
+        Instant start = Instant.now();
         try {
             p = new ProcessBuilder(command).redirectErrorStream(true).start();
             Process proc = p;
@@ -470,22 +482,54 @@ public final class OsPortScanner implements PortScanner {
             if (!p.waitFor(5, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 stdoutFuture.cancel(true);
+                emitProbeCommand(observer, command, start, Optional.empty(), Optional.of("timed out after 5s"));
                 return Optional.empty();
             }
             byte[] bytes = stdoutFuture.get(1, TimeUnit.SECONDS);
-            return p.exitValue() == 0 ? Optional.of(new String(bytes, StandardCharsets.UTF_8)) : Optional.empty();
+            int code = p.exitValue();
+            emitProbeCommand(observer, command, start, Optional.of(code), code == 0 ? Optional.empty() : Optional.of("exit code " + code));
+            return code == 0 ? Optional.of(new String(bytes, StandardCharsets.UTF_8)) : Optional.empty();
         } catch (IOException | java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
             if (p != null) {
                 p.destroyForcibly();
             }
+            emitProbeCommand(observer, command, start, Optional.empty(), Optional.of(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
             return Optional.empty();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             if (p != null) {
                 p.destroyForcibly();
             }
+            emitProbeCommand(observer, command, start, Optional.empty(), Optional.of("interrupted"));
             return Optional.empty();
         }
+    }
+
+    private static void emitProbeCommand(
+        ProgressObserver observer,
+        List<String> command,
+        Instant startedAt,
+        Optional<Integer> exitCode,
+        Optional<String> error
+    ) {
+        Instant now = Instant.now();
+        long elapsedMs = Math.max(0L, Duration.between(startedAt, now).toMillis());
+        observer.emit(new DiagnosticEvent.CommandExecuted(
+            now,
+            observer.runId(),
+            DiagnosticCategory.DISCOVERY,
+            Optional.empty(),
+            CommandKind.PROBE,
+            Optional.empty(),
+            command,
+            Map.of(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            exitCode,
+            elapsedMs,
+            error
+        ));
     }
 
     private static int extractLoopbackOrWildcardPort(String localAddr) {

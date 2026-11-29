@@ -103,3 +103,11 @@ _Avoid_: Probing, polling
 **Inspection**:
 A deeper diagnostic look at a Process — including its command line, arguments, parent process chain, resource usage, and detailed health output — used for debugging and conflict resolution.
 _Avoid_: Probing, status check
+
+**Diagnostic Log**:
+The persisted, structured record of `procomp`'s own operational events for a Project — distinct from Service, Gateway, and Build Run Process logs.
+_Avoid_: Activity log, verbose log, debug log, self-log
+
+**Command Record**:
+An entry in the Diagnostic Log capturing an OS command executed by `procomp` (either a `workload` Process or an internal `probe`), including its working directory, arguments, masked environment overlay, and outcome.
+_Avoid_: Exec log, shell history, command history

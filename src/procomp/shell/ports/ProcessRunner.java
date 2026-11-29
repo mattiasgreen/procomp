@@ -65,9 +65,20 @@ public interface ProcessRunner {
         List<String> command,
         Path workingDir,
         Map<String, String> envOverrides,
+        Map<String, String> envDisplay,
         Path stdoutLog,
         Path stderrLog
     ) {
+        public SpawnRequest(
+            List<String> command,
+            Path workingDir,
+            Map<String, String> envOverrides,
+            Path stdoutLog,
+            Path stderrLog
+        ) {
+            this(command, workingDir, envOverrides, maskAllEnv(envOverrides), stdoutLog, stderrLog);
+        }
+
         public SpawnRequest {
             if (command == null || command.isEmpty()) {
                 throw new IllegalArgumentException("SpawnRequest command must not be empty");
@@ -75,8 +86,18 @@ public interface ProcessRunner {
             command = List.copyOf(command);
             Objects.requireNonNull(workingDir, "workingDir must not be null");
             envOverrides = Collections.unmodifiableMap(new LinkedHashMap<>(envOverrides));
+            envDisplay = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(envDisplay, "envDisplay must not be null")));
             Objects.requireNonNull(stdoutLog, "stdoutLog must not be null");
             Objects.requireNonNull(stderrLog, "stderrLog must not be null");
+        }
+
+        private static Map<String, String> maskAllEnv(Map<String, String> env) {
+            Objects.requireNonNull(env, "envOverrides must not be null");
+            Map<String, String> masked = new LinkedHashMap<>();
+            for (String key : env.keySet()) {
+                masked.put(key, "<masked>");
+            }
+            return masked;
         }
 
         @Override

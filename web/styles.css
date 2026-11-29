@@ -1862,6 +1862,73 @@ button.badge-clickable:focus-visible {
   }
 }
 
+/* History drawer tabs & Diagnostics views */
+.history-tabs {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.history-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.25rem 0.6rem;
+}
+
+.history-tab.active {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.15));
+  border-color: var(--accent, #3b82f6);
+  color: var(--text);
+}
+
+.diag-select {
+  background: var(--bg-elevated, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.78rem;
+  padding: 0.2rem 0.45rem;
+}
+
+.diag-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.diag-cmd-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+}
+
+.diag-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.diag-badge {
+  font-size: 0.7rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.diag-target {
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
 .profile-dialog {
   width: min(560px, calc(100vw - 32px));
   padding: 0;
