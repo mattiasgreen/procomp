@@ -739,6 +739,84 @@ final class WebUiPlaywrightE2ETest {
         }
     }
 
+    @Test
+    void selectAllHeaderCheckboxTracksVisibleFilterStateAndBulkConfirmDialog() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                page.navigate(host.baseUrl());
+
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                Locator selectAll = page.locator("#chk-select-all-services");
+                assertThat(selectAll).isVisible();
+                assertThat(selectAll).not().isChecked();
+
+                // 1. Clicking select-all selects all 4 visible services and updates bulk bar
+                selectAll.click();
+                assertThat(selectAll).isChecked();
+                assertThat(page.locator("#bulk-scope-badge")).hasText("SELECTED (4)");
+                assertThat(page.locator("#btn-start-local")).hasText("Start Selected (4)");
+                assertThat(page.locator("#btn-clear-selection")).isVisible();
+                assertThat(page.locator("#btn-clear-selection")).hasText("Clear (4)");
+                assertThat(page.locator("#services-tbody input[type='checkbox']:checked")).hasCount(4);
+
+                // 2. Clicking select-all again deselects all visible services
+                selectAll.click();
+                assertThat(selectAll).not().isChecked();
+                assertThat(page.locator("#bulk-scope-badge")).hasText("ALL (4)");
+                assertThat(page.locator("#btn-clear-selection")).isHidden();
+                assertThat(page.locator("#services-tbody input[type='checkbox']:checked")).hasCount(0);
+
+                // 3. Filter table and click select-all -> selects only currently visible/filtered services
+                page.locator("#services-filter-input").fill("orders|pricing");
+                assertThat(page.locator("#services-tbody tr")).hasCount(2);
+
+                selectAll.click();
+                assertThat(selectAll).isChecked();
+                assertFalse((Boolean) selectAll.evaluate("el => el.indeterminate"));
+                assertThat(page.locator("#bulk-scope-badge")).hasText("SELECTED (2)");
+                assertThat(page.locator("#btn-start-local")).hasText("Start Selected (2)");
+                assertThat(serviceRow("orders").locator("input[type='checkbox']")).isChecked();
+                assertThat(serviceRow("pricing").locator("input[type='checkbox']")).isChecked();
+
+                // Filtering to zero matches resets header checkbox state
+                page.locator("#services-filter-input").fill("no-matching-service");
+                assertThat(page.locator("#services-tbody .empty-cell")).isVisible();
+                assertThat(selectAll).not().isChecked();
+                assertFalse((Boolean) selectAll.evaluate("el => el.indeterminate"));
+
+                // Restore filter and uncheck a single row -> select-all becomes indeterminate
+                page.locator("#services-filter-input").fill("orders|pricing");
+                assertThat(selectAll).isChecked();
+
+                serviceRow("pricing").locator("input[type='checkbox']").uncheck();
+                assertThat(page.locator("#bulk-scope-badge")).hasText("SELECTED (1)");
+                assertThat(selectAll).not().isChecked();
+                assertTrue((Boolean) selectAll.evaluate("el => el.indeterminate"));
+
+                // Re-select both visible rows via header checkbox
+                selectAll.click();
+                assertThat(selectAll).isChecked();
+                assertFalse((Boolean) selectAll.evaluate("el => el.indeterminate"));
+                assertThat(page.locator("#bulk-scope-badge")).hasText("SELECTED (2)");
+
+                // 4. Trigger a bulk action with > 1 selected services -> opens #bulk-confirm-dialog and confirms cleanly
+                page.locator("#btn-bulk-route-local").click();
+                Locator dialog = page.locator("#bulk-confirm-dialog");
+                assertThat(dialog).isVisible();
+                assertThat(page.locator("#bulk-confirm-badge")).hasText("ROUTE LOCAL");
+                assertThat(page.locator("#bulk-confirm-targets li")).hasCount(2);
+                assertThat(page.locator("#bulk-confirm-cli")).containsText("procomp route");
+
+                page.locator("#btn-bulk-confirm-ok").click();
+                assertThat(dialog).isHidden();
+                assertThat(serviceRow("pricing").locator("button.route-local")).hasAttribute("aria-pressed", "true");
+            }
+        }
+    }
+
     private void clickHealthMenuAction(Locator row, String actionName) {
         row.locator("button[data-pill='health']").click();
         page.locator("#pill-action-menu")

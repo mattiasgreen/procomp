@@ -877,6 +877,19 @@ function isServiceStarting(serviceName) {
   return false;
 }
 
+function getVisibleServices() {
+  const services = state.estate?.services || [];
+  const sorted = sortServicesLocalFirst(services);
+  const query = state.servicesFilter.query;
+  const localOnly = state.servicesFilter.localOnly;
+  return sorted.filter((row) => {
+    if (localOnly && row.route !== 'LOCAL') {
+      return false;
+    }
+    return matchesOrQuery(row.service, query);
+  });
+}
+
 function renderServices() {
   const services = state.estate?.services || [];
   dom.servicesTbody.replaceChildren();
@@ -887,15 +900,9 @@ function renderServices() {
   const rssPart =
     totalRss !== null && totalRss !== undefined ? ` · Total RSS: ${formatBytes(totalRss)}` : '';
 
-  const sorted = sortServicesLocalFirst(services);
   const query = state.servicesFilter.query;
   const localOnly = state.servicesFilter.localOnly;
-  const filtered = sorted.filter((row) => {
-    if (localOnly && row.route !== 'LOCAL') {
-      return false;
-    }
-    return matchesOrQuery(row.service, query);
-  });
+  const filtered = getVisibleServices();
 
   const isFiltered = localOnly || parseOrTerms(query).length > 0;
   if (isFiltered) {
@@ -906,6 +913,13 @@ function renderServices() {
 
   dom.btnServicesLocalOnly.classList.toggle('active', localOnly);
   dom.btnServicesLocalOnly.setAttribute('aria-pressed', String(localOnly));
+
+  const visibleNames = filtered.map((r) => r.service);
+  if (dom.chkSelectAllServices) {
+    const selectedVisibleCount = visibleNames.filter((n) => state.selectedServices.has(n)).length;
+    dom.chkSelectAllServices.checked = visibleNames.length > 0 && selectedVisibleCount === visibleNames.length;
+    dom.chkSelectAllServices.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleNames.length;
+  }
 
   if (services.length === 0) {
     const tr = el('tr');
@@ -925,13 +939,6 @@ function renderServices() {
     dom.servicesTbody.append(tr);
     renderBulkActionsBar();
     return;
-  }
-
-  const visibleNames = filtered.map((r) => r.service);
-  if (dom.chkSelectAllServices) {
-    const selectedVisibleCount = visibleNames.filter((n) => state.selectedServices.has(n)).length;
-    dom.chkSelectAllServices.checked = visibleNames.length > 0 && selectedVisibleCount === visibleNames.length;
-    dom.chkSelectAllServices.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleNames.length;
   }
 
   for (const row of filtered) {
@@ -3829,12 +3836,7 @@ function init() {
   }
   if (dom.chkSelectAllServices) {
     dom.chkSelectAllServices.addEventListener('change', () => {
-      const rows = (state.estate?.services || []).filter((r) => {
-        if (state.servicesFilter.localOnly && r.route !== 'LOCAL') {
-          return false;
-        }
-        return matchesFilter(r.service, state.servicesFilter.query);
-      });
+      const rows = getVisibleServices();
       if (dom.chkSelectAllServices.checked) {
         for (const r of rows) {
           state.selectedServices.add(r.service);
