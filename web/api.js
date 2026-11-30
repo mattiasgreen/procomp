@@ -6,8 +6,8 @@
 export class ApiError extends Error {
   /**
    * @param {number} status
-   * @param {{ code?: string, message?: string, details?: Record<string, string> }} error
-   * @param {string | null} cliCommand
+   * @param {{ code: (string|undefined), message: (string|undefined), details: (!Object<string, string>|undefined) }=} error
+   * @param {(string|null)=} cliCommand
    */
   constructor(status, error, cliCommand = null) {
     super(error?.message || `Request failed with HTTP ${status}`);
@@ -275,14 +275,17 @@ export function fetchGatewayLogs({ lines = 200, err = false, beforeOffset = null
 /**
  * Opens an SSE stream via `POST /api/services/start/stream` using `fetch()` + `ReadableStream`.
  *
- * @param {string[]} services Empty array starts all LOCAL-routed Services.
+ * @param {!Array<string>=} services Empty array starts all LOCAL-routed Services.
  * @param {{
- *   timeoutSeconds?: number,
- *   onMeta?: (payload: { cliCommand?: string }) => void,
- *   onProgress?: (payload: { type: string, target: string, message: string }) => void,
- *   onDone?: (payload: { data: unknown, cliCommand?: string }) => void,
- *   onError?: (err: ApiError) => void,
- * }} handlers
+ *   timeoutSeconds: (number|undefined),
+ *   all: (boolean|undefined),
+ *   profile: (string|undefined),
+ *   jobs: (number|undefined),
+ *   onMeta: (function(!Object): void|undefined),
+ *   onProgress: (function(!Object): void|undefined),
+ *   onDone: (function(!Object): void|undefined),
+ *   onError: (function(!ApiError): void|undefined),
+ * }=} handlers
  */
 export function streamStartServices(services = [], handlers = {}) {
   return streamLifecycleEndpoint('/api/services/start/stream', 'Start', services, handlers);
@@ -499,13 +502,15 @@ function streamLifecycleEndpoint(endpoint, label, services = [], handlers = {}) 
  *
  * @param {string} serviceName
  * @param {{
- *   lines?: number,
- *   err?: boolean,
- *   onOpen?: () => void,
- *   onMeta?: (payload: { cliCommand?: string }) => void,
- *   onLog?: (payload: { type: string, service: string, stderr: boolean, line: string }) => void,
- *   onError?: (err: ApiError | null) => void,
- * }} handlers
+ *   lines: (number|undefined),
+ *   err: (boolean|undefined),
+ *   build: (boolean|undefined),
+ *   git: (boolean|undefined),
+ *   onOpen: (function(): void|undefined),
+ *   onMeta: (function(!Object): void|undefined),
+ *   onLog: (function(!Object): void|undefined),
+ *   onError: (function((!ApiError|null)): void|undefined),
+ * }=} handlers
  */
 export function streamServiceLogs(serviceName, handlers = {}) {
   const params = new URLSearchParams({

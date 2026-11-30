@@ -161,7 +161,7 @@ export function initDiagnosticsDrawer({ copyTextToClipboard }) {
           text.textContent = `${ev.modality} finish: ${ev.invocation} -> ${ev.statusCode} (${ev.durationMs}ms)`;
         } else {
           const detailPairs = ev.details && typeof ev.details === 'object'
-            ? Object.entries(ev.details).map(([k, v]) => `${k}=${v}`).join(', ')
+            ? Object.entries(/** @type {!Object} */ (ev.details)).map(([k, v]) => `${k}=${v}`).join(', ')
             : '';
           text.textContent = `${targetPrefix}${ev.message || ''}${detailPairs ? ` (${detailPairs})` : ''}`;
         }

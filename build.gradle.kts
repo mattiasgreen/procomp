@@ -26,10 +26,16 @@ sourceSets {
     }
 }
 
+val jsLint by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
 dependencies {
     // ZERO implementation dependencies: src/ must remain pure JDK 25 for JEP 458 source launch.
     errorprone("com.google.errorprone:error_prone_core:2.52.0")
     errorprone("com.uber.nullaway:nullaway:0.14.3")
+    jsLint("com.google.javascript:closure-compiler:v20261123")
 
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -118,10 +124,41 @@ spotless {
     }
 }
 
+val lintWebJs by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Static & JSDoc type checking of vanilla ES modules in web/*.js via Google Closure Compiler (zero npm)."
+    classpath = jsLint
+    mainClass.set("com.google.javascript.jscomp.CommandLineRunner")
+    val webDirFile = webAssetsDir.asFile
+    val projectRootFile = layout.projectDirectory.asFile
+    val jsInputs = objects.fileTree().from(webDirFile).matching { include("**/*.js") }
+    inputs.files(jsInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.upToDateWhen { true }
+    workingDir = projectRootFile
+    argumentProviders.add(CommandLineArgumentProvider {
+        val inputsList = jsInputs.files
+            .sortedBy { it.name }
+            .map { projectRootFile.toPath().relativize(it.toPath()).toString().replace('\\', '/') }
+        listOf(
+            "--checks_only",
+            "--language_in=ECMASCRIPT_NEXT",
+            "--module_resolution=BROWSER",
+            "--warning_level=VERBOSE",
+            "--jscomp_error=checkVars",
+            "--jscomp_error=checkTypes",
+            "--jscomp_error=moduleLoad",
+            "--jscomp_error=duplicate",
+            "--jscomp_error=const",
+            "--jscomp_off=missingProperties",
+            "--jscomp_off=deprecated",
+        ) + inputsList.flatMap { listOf("--js", it) }
+    })
+}
+
 val lint by tasks.registering {
     group = "verification"
-    description = "Fast inner-loop typecheck, Error Prone + NullAway static analysis, and Spotless style check."
-    dependsOn(tasks.compileJava, tasks.compileTestJava, tasks.named("spotlessCheck"))
+    description = "Fast inner-loop typecheck, Error Prone + NullAway static analysis, Web JS Closure check, and Spotless style check."
+    dependsOn(tasks.compileJava, tasks.compileTestJava, lintWebJs, tasks.named("spotlessCheck"))
 }
 
 val fastCheck by tasks.registering {
