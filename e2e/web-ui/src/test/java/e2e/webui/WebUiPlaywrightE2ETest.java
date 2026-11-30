@@ -813,6 +813,135 @@ final class WebUiPlaywrightE2ETest {
                 page.locator("#btn-bulk-confirm-ok").click();
                 assertThat(dialog).isHidden();
                 assertThat(serviceRow("pricing").locator("button.route-local")).hasAttribute("aria-pressed", "true");
+                assertThat(page.locator("#cli-command-echo")).hasText("procomp gateway reconcile");
+            }
+        }
+    }
+
+    @Test
+    void autoRefreshUncheckedDoesNotPollOrRefreshOnVisibilityChange() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                Locator autoRefresh = page.locator("#chk-auto-refresh");
+                assertThat(autoRefresh).isChecked();
+
+                // Uncheck Auto-refresh and switch interval to shortest (2s)
+                autoRefresh.uncheck();
+                assertThat(autoRefresh).not().isChecked();
+                assertThat(page.locator("#poll-label")).hasText("Manual");
+                page.locator("#select-refresh-interval").selectOption("2000");
+
+                // Intercept all /api/status requests after unchecking
+                java.util.concurrent.atomic.AtomicInteger statusRequests = new java.util.concurrent.atomic.AtomicInteger(0);
+                page.route("**/api/status**", route -> {
+                    statusRequests.incrementAndGet();
+                    route.resume();
+                });
+
+                // Simulate hiding and returning to the browser tab while Auto-refresh is unchecked
+                page.evaluate("""
+                    () => {
+                        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }
+                    """);
+                assertThat(page.locator("#poll-label")).hasText("Manual");
+
+                page.evaluate("""
+                    () => {
+                        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }
+                    """);
+                assertThat(page.locator("#poll-label")).hasText("Manual");
+
+                // Wait past the 2s interval — still zero automatic refreshes
+                page.waitForTimeout(2500);
+                assertEquals(0, statusRequests.get(), "Unchecked Auto-refresh must not poll or refresh on visibilitychange");
+
+                // Re-enabling Auto-refresh switches indicator back to Live and resumes polling
+                autoRefresh.check();
+                assertThat(page.locator("#poll-label")).hasText("Live");
+                page.waitForTimeout(2400);
+                assertTrue(statusRequests.get() >= 1, "Re-enabling Auto-refresh should resume periodic polling");
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
+    @Test
+    void asyncBulkBuildRetainsQueuedAndRunningSpinnersAcrossRefreshesUntilComplete() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                // Inject buildable states on all 4 services and control activeOperations across refreshes
+                java.util.concurrent.atomic.AtomicBoolean batchActive = new java.util.concurrent.atomic.AtomicBoolean(false);
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text();
+                    String patched = body
+                        .replace("\"displayState\":\"NO_BUILDER\"", "\"displayState\":\"SUCCEEDED\"");
+                    if (batchActive.get()) {
+                        patched = patched
+                            .replace(
+                                "\"activeOperations\":{\"builds\":[],\"git\":[],\"processes\":[]}",
+                                "\"activeOperations\":{\"builds\":[\"broker\",\"notifications\",\"orders\",\"pricing\"],\"git\":[],\"processes\":[]}"
+                            )
+                            .replaceFirst("\"service\":\"broker\"(.*?)\"displayState\":\"SUCCEEDED\"", "\"service\":\"broker\"$1\"displayState\":\"RUNNING\"")
+                            .replaceFirst("\"service\":\"orders\"(.*?)\"displayState\":\"SUCCEEDED\"", "\"service\":\"orders\"$1\"displayState\":\"RUNNING\"");
+                    }
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(patched));
+                });
+
+                page.route("**/api/builds/start", route -> {
+                    batchActive.set(true);
+                    route.fulfill(new Route.FulfillOptions()
+                        .setStatus(202)
+                        .setContentType("application/json")
+                        .setBody("{\"data\":{\"status\":\"ACCEPTED\",\"targets\":[\"broker\",\"notifications\",\"orders\",\"pricing\"]},\"cliCommand\":\"procomp build broker notifications orders pricing\"}"));
+                });
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // Select all 4 services and trigger Bulk Build -> confirm dialog
+                page.locator("#chk-select-all-services").click();
+                page.locator("#btn-build-scope").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isVisible();
+                page.locator("#btn-bulk-confirm-ok").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isHidden();
+
+                // After 202 Accepted + post-action refresh clears client pendingCells, server activeOperations keeps all 4 spinning:
+                // broker & orders show RUNNING + spinner, notifications & pricing show QUEUED + spinner
+                assertThat(serviceRow("broker").locator("button[data-pill='build']")).containsText("RUNNING");
+                assertThat(serviceRow("broker").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='build']")).containsText("RUNNING");
+                assertThat(serviceRow("orders").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='build']")).containsText("QUEUED");
+                assertThat(serviceRow("notifications").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='build']")).containsText("QUEUED");
+                assertThat(serviceRow("pricing").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(page.locator("#btn-cancel-builds")).isVisible();
+                assertThat(page.locator("#btn-cancel-builds")).hasText("Cancel Builds (4)");
+
+                // Once activeOperations clears, all 4 return to SUCCEEDED with zero spinners
+                batchActive.set(false);
+                page.locator("#btn-refresh").click();
+                assertThat(serviceRow("broker").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(serviceRow("notifications").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(serviceRow("orders").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(serviceRow("pricing").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(page.locator("button[data-pill='build'] .cell-spinner")).hasCount(0);
+                assertThat(page.locator("#btn-cancel-builds")).isHidden();
+
+                page.unroute("**/api/builds/start");
+                page.unroute("**/api/status**");
             }
         }
     }

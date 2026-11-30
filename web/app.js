@@ -59,6 +59,11 @@ const state = {
   },
   selectedServices: new Set(),
   pendingCells: new Map(),
+  activeOperations: {
+    builds: new Set(),
+    git: new Set(),
+    processes: new Set(),
+  },
   pollTimer: null,
   statusInFlightCount: 0,
   statusSeq: 0,
@@ -1050,9 +1055,11 @@ function renderServices() {
     // BUILD — clickable pill opens Build actions popover (NO_BUILDER stays static)
     const tdBuild = el('td');
     const buildRunState = row.buildRun?.displayState || 'NO_BUILDER';
-    const buildSpinning = isCellPending(row.service, 'build') || buildRunState === 'RUNNING';
+    const buildQueued = buildRunState !== 'RUNNING' && state.activeOperations.builds.has(row.service);
+    const buildDisplayLabel = buildQueued ? 'QUEUED' : buildRunState;
+    const buildSpinning = isCellPending(row.service, 'build') || buildRunState === 'RUNNING' || buildQueued;
     if (buildRunState !== 'NO_BUILDER') {
-      const buildBtn = el('button', `badge badge-clickable badge-pill-trigger ${buildBadgeClass(buildRunState)}`);
+      const buildBtn = el('button', `badge badge-clickable badge-pill-trigger ${buildBadgeClass(buildDisplayLabel)}`);
       buildBtn.type = 'button';
       buildBtn.dataset.service = row.service;
       buildBtn.dataset.pill = 'build';
@@ -1060,10 +1067,12 @@ function renderServices() {
       if (buildSpinning) {
         buildBtn.append(el('span', 'cell-spinner'));
       }
-      buildBtn.append(document.createTextNode(buildRunState));
-      buildBtn.title = row.buildRun?.reason
-        ? `${row.buildRun.reason} — Click for Build actions`
-        : `Click for Build actions (${row.service})`;
+      buildBtn.append(document.createTextNode(buildDisplayLabel));
+      buildBtn.title = buildQueued
+        ? `Queued for Build Run (${row.service}) — Click for Build actions`
+        : row.buildRun?.reason
+          ? `${row.buildRun.reason} — Click for Build actions`
+          : `Click for Build actions (${row.service})`;
       buildBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         openPillMenu('build', row, buildBtn);
@@ -1079,9 +1088,11 @@ function renderServices() {
     if (!git) {
       tdGit.append(el('span', 'badge badge-neutral', 'NO_REPO'));
     } else {
-      const gitLabel = git.compact || git.state || 'NO_REPO';
-      const gitSpinning = isCellPending(row.service, 'git') || git.latestRun?.status === 'RUNNING';
-      const gitBtn = el('button', `badge badge-clickable badge-pill-trigger ${gitBadgeClass(git)}`);
+      const gitQueued = git.latestRun?.status !== 'RUNNING' && state.activeOperations.git.has(git.repository);
+      const gitLabel = gitQueued ? 'QUEUED' : (git.compact || git.state || 'NO_REPO');
+      const gitSpinning = isCellPending(row.service, 'git') || git.latestRun?.status === 'RUNNING' || gitQueued;
+      const gitBadgeCls = gitQueued ? 'badge-starting' : gitBadgeClass(git);
+      const gitBtn = el('button', `badge badge-clickable badge-pill-trigger ${gitBadgeCls}`);
       gitBtn.type = 'button';
       gitBtn.dataset.service = row.service;
       gitBtn.dataset.repository = git.repository;
@@ -1091,7 +1102,9 @@ function renderServices() {
         gitBtn.append(el('span', 'cell-spinner'));
       }
       gitBtn.append(document.createTextNode(gitLabel));
-      gitBtn.title = `Repository ${git.repository} — Click for Git actions`;
+      gitBtn.title = gitQueued
+        ? `Queued for Git Run (${git.repository}) — Click for Git actions`
+        : `Repository ${git.repository} — Click for Git actions`;
       gitBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         openPillMenu('git', row, gitBtn);
@@ -1246,8 +1259,8 @@ function renderProgressStrip() {
 
 /* ---------- Polling & Discovery ---------- */
 
-async function refreshStatus({ explicit = false } = {}) {
-  if (state.statusInFlightCount > 0 && !explicit) {
+async function refreshStatus({ explicit = false, force = false } = {}) {
+  if (state.statusInFlightCount > 0 && !explicit && !force) {
     return;
   }
   const reqSeq = ++state.statusSeq;
@@ -1268,6 +1281,10 @@ async function refreshStatus({ explicit = false } = {}) {
     state.estate = payload.data;
     state.profiles = payload.profiles || [];
     state.configPath = payload.configPath || '';
+    const activeOps = payload.activeOperations || {};
+    state.activeOperations.builds = new Set(Array.isArray(activeOps.builds) ? activeOps.builds : []);
+    state.activeOperations.git = new Set(Array.isArray(activeOps.git) ? activeOps.git : []);
+    state.activeOperations.processes = new Set(Array.isArray(activeOps.processes) ? activeOps.processes : []);
 
     if (payload.cliCommand) {
       setCliCommand(payload.cliCommand, { explicit });
@@ -1447,14 +1464,14 @@ async function runAction(
       onSettled();
     }
     clearError();
-    await refreshStatus({ explicit: false });
+    await refreshStatus({ explicit: false, force: true });
   } catch (err) {
     if (onSettled) {
       onSettled();
     }
     showError(err);
     if (actionSucceeded) {
-      await refreshStatus({ explicit: false });
+      await refreshStatus({ explicit: false, force: true });
     }
   } finally {
     active?.finish();
@@ -2577,6 +2594,7 @@ function buildBadgeClass(displayState) {
     case 'ARTIFACT_PRESENT':
       return 'badge-healthy';
     case 'RUNNING':
+    case 'QUEUED':
       return 'badge-starting';
     case 'FAILED':
     case 'UNKNOWN':
@@ -3472,11 +3490,11 @@ function renderBulkActionsBar() {
     dom.btnBuildScope.textContent = `Build ${labelSuffix}`;
   }
   if (dom.btnCancelBuilds) {
-    const runningBuilds = (state.estate?.services || []).filter(
-      (r) => r.buildRun?.displayState === 'RUNNING',
+    const activeBuilds = (state.estate?.services || []).filter(
+      (r) => r.buildRun?.displayState === 'RUNNING' || state.activeOperations.builds.has(r.service),
     ).length;
-    dom.btnCancelBuilds.hidden = runningBuilds === 0;
-    dom.btnCancelBuilds.textContent = runningBuilds > 0 ? `Cancel Builds (${runningBuilds})` : 'Cancel Builds';
+    dom.btnCancelBuilds.hidden = activeBuilds === 0;
+    dom.btnCancelBuilds.textContent = activeBuilds > 0 ? `Cancel Builds (${activeBuilds})` : 'Cancel Builds';
   }
   dom.btnStartLocal.textContent = `Start ${labelSuffix}`;
   dom.btnRestartManaged.textContent =
@@ -4096,6 +4114,11 @@ function init() {
   document.addEventListener('keydown', handleGlobalKeydown);
 
   document.addEventListener('visibilitychange', () => {
+    if (!state.autoRefresh) {
+      stopPolling();
+      updatePollIndicator('paused', 'Manual');
+      return;
+    }
     if (document.visibilityState === 'visible') {
       refreshStatus({ explicit: false });
       startPolling();
