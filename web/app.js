@@ -1994,6 +1994,7 @@ function renderInspection(report) {
 let logsHistoryBannerEl = null;
 let logsLinesEl = null;
 let pendingLogLines = [];
+/** @type {?number} */
 let pendingLogFlushRaf = null;
 
 function ensureLogsContainers() {
@@ -3785,7 +3786,13 @@ function init() {
     }),
   );
   dom.btnGatewayRestart.addEventListener('click', () =>
-    handleGatewayAction(() => restartGateway({ detach: false, timeoutSeconds: 30 }), dom.btnGatewayRestart),
+    runAction([dom.btnGatewayRestart], () => restartGateway({ detach: false, timeoutSeconds: 30 }), {
+      activity: {
+        title: 'Restarting Gateway',
+        target: 'gateway',
+        message: 'Restarting Gateway Process…',
+      },
+    }),
   );
   dom.btnGatewayStop.addEventListener('click', () =>
     runAction([dom.btnGatewayStop], () => stopGateway(), {
@@ -4042,7 +4049,10 @@ function init() {
   dom.btnClearCliHistory.addEventListener('click', clearCliHistory);
 
   document.addEventListener('click', (event) => {
-    if (state.pillMenu.open && !dom.pillActionMenu.contains(event.target)) {
+    if (
+      state.pillMenu.open &&
+      (!(event.target instanceof Node) || !dom.pillActionMenu.contains(event.target))
+    ) {
       closePillMenu();
     }
   });
