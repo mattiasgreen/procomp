@@ -41,8 +41,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Cross-platform filesystem implementation of {@link StateStore}.
- * Scopes state per Project under PROCOMP_STATE_DIR, %LOCALAPPDATA%\procomp\<project>,
- * or $XDG_STATE_HOME / ~/.local/state/procomp/<project>.
+ * Scopes state per Project under {@code PROCOMP_STATE_DIR}, {@code %LOCALAPPDATA%\procomp\<project>},
+ * or {@code $XDG_STATE_HOME} / {@code ~/.local/state/procomp/<project>}.
  */
 public final class FsStateStore implements StateStore {
 
