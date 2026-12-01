@@ -84,6 +84,10 @@ export function fetchStatus({ scope = 'all' } = {}) {
   return requestJson(`/api/status${qs}`);
 }
 
+export function fetchOperations() {
+  return requestJson('/api/operations');
+}
+
 export function fetchInspect(serviceName) {
   return requestJson(`/api/services/${encodeURIComponent(serviceName)}/inspect`);
 }
