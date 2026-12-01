@@ -1,11 +1,18 @@
+import java.util.Locale
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 
 plugins {
     java
+    `maven-publish`
+    signing
     id("com.diffplug.spotless") version "8.11.0"
     id("net.ltgt.errorprone") version "5.2.0"
+    id("com.gradleup.nmcp") version "1.6.2"
+    id("com.gradleup.nmcp.aggregation") version "1.6.2"
 }
+
+group = "io.github.mattiasgreen"
 
 repositories {
     mavenCentral()
@@ -15,6 +22,8 @@ java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
     }
+    withSourcesJar()
+    withJavadocJar()
 }
 
 sourceSets {
@@ -200,8 +209,97 @@ val verifyJar by tasks.registering(Exec::class) {
     })
 }
 
+tasks.javadoc {
+    (options as StandardJavadocDocletOptions).apply {
+        encoding = "UTF-8"
+        charSet = "UTF-8"
+        addStringOption("Xdoclint:-missing", "-quiet")
+    }
+}
+
+publishing {
+    publications {
+        create<MavenPublication>("mavenJava") {
+            from(components["java"])
+
+            pom {
+                name.set("procomp")
+                description.set(
+                    "Process Composer: IDE-aware local microservice process orchestration and hybrid local/remote routing CLI."
+                )
+                url.set("https://github.com/mattiasgreen/procomp")
+
+                licenses {
+                    license {
+                        name.set("MIT License")
+                        url.set("https://opensource.org/licenses/MIT")
+                    }
+                }
+                developers {
+                    developer {
+                        id.set("mattiasgreen")
+                        name.set("Mattias Green")
+                        email.set("mattias.green@gmail.com")
+                    }
+                }
+                scm {
+                    connection.set("scm:git:git://github.com/mattiasgreen/procomp.git")
+                    developerConnection.set("scm:git:ssh://github.com/mattiasgreen/procomp.git")
+                    url.set("https://github.com/mattiasgreen/procomp")
+                }
+            }
+        }
+    }
+}
+
+signing {
+    val signingKey = providers.gradleProperty("signingKey")
+        .orElse(providers.environmentVariable("SIGNING_KEY"))
+        .orNull
+    val signingPassword = providers.gradleProperty("signingPassword")
+        .orElse(providers.environmentVariable("SIGNING_PASSWORD"))
+        .orNull
+
+    if (signingKey != null) {
+        useInMemoryPgpKeys(signingKey, signingPassword)
+    } else {
+        if (System.getProperty("os.name").lowercase(Locale.ROOT).contains("windows")) {
+            val gitGpg = file("C:/Program Files/Git/usr/bin/gpg.exe")
+            if (gitGpg.exists() && !project.hasProperty("signing.gnupg.executable")) {
+                project.extensions.extraProperties.set("signing.gnupg.executable", gitGpg.absolutePath)
+            }
+        }
+        useGpgCmd()
+    }
+
+    setRequired {
+        gradle.taskGraph.allTasks.any {
+            it.name.startsWith("publish") || it.name.contains("nmcp", ignoreCase = true)
+        }
+    }
+    sign(publishing.publications["mavenJava"])
+}
+
+dependencies {
+    nmcpAggregation(project(":"))
+}
+
+nmcpAggregation {
+    centralPortal {
+        username.set(
+            providers.gradleProperty("sonatypeUsername")
+                .orElse(providers.environmentVariable("MAVEN_CENTRAL_USERNAME"))
+        )
+        password.set(
+            providers.gradleProperty("sonatypePassword")
+                .orElse(providers.environmentVariable("MAVEN_CENTRAL_PASSWORD"))
+        )
+        publishingType.set("USER_MANAGED")
+    }
+}
+
 tasks.named("check") {
-    dependsOn(lint, unitTest, integrationTest, verifyJep458, verifyJar)
+    dependsOn(lint, unitTest, integrationTest, verifyJep458, verifyJar, tasks.javadoc)
 }
 
 val outerLoop by tasks.registering {
