@@ -814,6 +814,8 @@ final class WebUiPlaywrightE2ETest {
                 assertThat(dialog).isHidden();
                 assertThat(serviceRow("pricing").locator("button.route-local")).hasAttribute("aria-pressed", "true");
                 assertThat(page.locator("#cli-command-echo")).hasText("procomp gateway reconcile");
+                assertThat(serviceRow("pricing").locator("button.route-local")).isEnabled();
+                assertThat(page.locator("#progress-strip")).isHidden();
             }
         }
     }
