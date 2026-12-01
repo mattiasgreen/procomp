@@ -556,13 +556,27 @@ public final class ApiRouter {
         EstateStatus estate = ((Result.Ok<EstateStatus, DomainError>) estateRes).value();
 
         List<ProfileDefinition> profiles = List.copyOf(project.profiles().values());
+        Map<String, JsonValue> activeOps = new LinkedHashMap<>();
+        activeOps.put("builds", stringListJson(runtime.coordinator().activeServiceBuilds(project.name())));
+        activeOps.put("git", stringListJson(runtime.coordinator().activeRepositoryGits(project.name())));
+        activeOps.put("processes", stringListJson(runtime.coordinator().activeServiceProcesses(project.name())));
+
         Map<String, JsonValue> envelope = new LinkedHashMap<>();
         envelope.put("data", DomainJson.estateStatus(estate));
         envelope.put("scope", Json.str(scope.name().toLowerCase(Locale.ROOT)));
+        envelope.put("activeOperations", Json.obj(activeOps));
         envelope.put("profiles", DomainJson.profilesArray(profiles));
         envelope.put("configPath", Json.str(loaded.configPath().toString()));
         envelope.put("cliCommand", Json.str(cliCommand));
         return ApiResponse.json(200, Json.obj(envelope));
+    }
+
+    private static JsonValue stringListJson(List<String> values) {
+        List<JsonValue> items = new ArrayList<>(values.size());
+        for (String v : values) {
+            items.add(Json.str(v));
+        }
+        return Json.arr(items);
     }
 
     private ApiResponse handleGitHooksStatus() {
@@ -810,7 +824,11 @@ public final class ApiRouter {
         if (!targetNames.isEmpty()) {
             buildExecutor.execute(() -> {
                 try {
-                    buildShell.build(project, new BuildRequest(targetNames, false, Optional.empty(), force, Optional.empty(), jobs));
+                    buildShell.build(
+                        project,
+                        new BuildRequest(targetNames, false, Optional.empty(), force, Optional.empty(), jobs),
+                        svc -> runtime.coordinator().releaseServiceBuild(project.name(), svc)
+                    );
                 } finally {
                     for (String svc : acquired) {
                         runtime.coordinator().releaseServiceBuild(project.name(), svc);
@@ -2399,12 +2417,14 @@ public final class ApiRouter {
             }
 
             if (!repoNames.isEmpty()) {
+                java.util.function.Consumer<String> releaseRepo =
+                    repoName -> runtime.coordinator().releaseRepositoryGit(project.name(), repoName);
                 buildExecutor.execute(() -> {
                     try {
                         switch (op) {
-                            case "clone" -> shell.cloneRepositories(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
-                            case "fetch" -> shell.fetch(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
-                            case "pull" -> shell.pull(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs);
+                            case "clone" -> shell.cloneRepositories(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs, releaseRepo);
+                            case "fetch" -> shell.fetch(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs, releaseRepo);
+                            case "pull" -> shell.pull(project, repoNames, false, Optional.empty(), force, Optional.empty(), jobs, releaseRepo);
                             default -> { /* validated below */ }
                         }
                     } finally {

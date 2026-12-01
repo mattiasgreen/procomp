@@ -142,8 +142,17 @@ public final class BuildShell {
      * (serializing Services that share the same {@code workingDir} to avoid monorepo build lock collisions).
      */
     public Result<BuildResult, DomainError> build(Project project, BuildRequest request) {
+        return build(project, request, _ -> {});
+    }
+
+    public Result<BuildResult, DomainError> build(
+        Project project,
+        BuildRequest request,
+        java.util.function.Consumer<String> onTargetDone
+    ) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(request, "request must not be null");
+        Objects.requireNonNull(onTargetDone, "onTargetDone must not be null");
 
         Result<ResolvedBuildTargets, DomainError> targetsRes = resolveBuildTargets(project, request);
         if (targetsRes.isErr()) {
@@ -162,12 +171,16 @@ public final class BuildShell {
                 request.jobs(),
                 BuildShell::normalizedBuildWorkingDir,
                 service -> {
-                    Result<BuildServiceOutcome, DomainError> singleRes = buildSingle(project, service, request);
-                    return switch (singleRes) {
-                        case Result.Ok<BuildServiceOutcome, DomainError>(BuildServiceOutcome ok) -> Result.ok(ok);
-                        case Result.Err<BuildServiceOutcome, DomainError>(DomainError err) ->
-                            Result.err(new BuildServiceFailure(service.name(), err));
-                    };
+                    try {
+                        Result<BuildServiceOutcome, DomainError> singleRes = buildSingle(project, service, request);
+                        return switch (singleRes) {
+                            case Result.Ok<BuildServiceOutcome, DomainError>(BuildServiceOutcome ok) -> Result.ok(ok);
+                            case Result.Err<BuildServiceOutcome, DomainError>(DomainError err) ->
+                                Result.err(new BuildServiceFailure(service.name(), err));
+                        };
+                    } finally {
+                        onTargetDone.accept(service.name());
+                    }
                 }
             );
         } catch (ParallelBatch.BatchInterruptedException e) {

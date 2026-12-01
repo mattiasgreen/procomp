@@ -177,4 +177,64 @@ public final class BatchApiRouterTest {
             runtime.coordinator().releaseServiceProcess("acme", "orders");
         }
     }
+
+    public static void testStatusExposesActiveBuildAndGitOperationsFromCoordinator() {
+        Path configPath = Path.of("C:/dev/acme/procomp.json").toAbsolutePath().normalize();
+        InMemoryConfigSource configSource = new InMemoryConfigSource(configPath.getParent())
+            .withFile(configPath, CONFIG_JSON);
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        FakeProcessRunner runner = new FakeProcessRunner(clock);
+        FakeProjectFiles files = new FakeProjectFiles();
+        Project project = Assert.assertOk(
+            ProjectResolver.resolve(configPath, CONFIG_JSON, _ -> Result.ok(Optional.empty()), Map.of()),
+            "resolve project"
+        );
+        for (var svc : project.services().values()) {
+            files.withDirectory(svc.workingDir());
+        }
+
+        ProcompRuntime runtime = ProcompRuntime.builder()
+            .configSource(configSource)
+            .stateStore(store)
+            .processRunner(runner)
+            .portScanner(new FakePortScanner())
+            .httpClient(new FakeHttpClient())
+            .projectFiles(files)
+            .clock(clock)
+            .build();
+        LiveProjectHolder holder = new LiveProjectHolder(
+            Assert.assertOk(runtime.projectLoader(), "projectLoader"),
+            Optional.of(configPath)
+        );
+        ApiRouter router = new ApiRouter(runtime, holder, 9090);
+
+        Assert.assertTrue(runtime.coordinator().tryAcquireServiceBuild("acme", "orders", "build").isEmpty(), "acquire orders build");
+        Assert.assertTrue(runtime.coordinator().tryAcquireServiceBuild("acme", "billing", "build").isEmpty(), "acquire billing build");
+        Assert.assertTrue(runtime.coordinator().tryAcquireRepositoryGit("acme", "orders-repo", "fetch").isEmpty(), "acquire git repo");
+        try {
+            ApiResponse statusResp = router.handle(new ApiRequest("GET", "/api/status", "", Map.of("Host", "127.0.0.1:9090"), ""));
+            Assert.assertEquals(200, statusResp.statusCode(), "status ok");
+            JsonValue.JsonObject root = (JsonValue.JsonObject) Assert.assertOk(Json.parse(statusResp.body()), "parse status");
+            JsonValue.JsonObject activeOps = (JsonValue.JsonObject) root.get("activeOperations").orElseThrow();
+            JsonValue.JsonArray builds = (JsonValue.JsonArray) activeOps.get("builds").orElseThrow();
+            JsonValue.JsonArray git = (JsonValue.JsonArray) activeOps.get("git").orElseThrow();
+            Assert.assertEquals(2, builds.elements().size(), "both queued/running builds reported");
+            Assert.assertEquals("billing", ((JsonValue.JsonString) builds.elements().get(0)).value(), "sorted first build");
+            Assert.assertEquals("orders", ((JsonValue.JsonString) builds.elements().get(1)).value(), "sorted second build");
+            Assert.assertEquals(1, git.elements().size(), "active git repo reported");
+            Assert.assertEquals("orders-repo", ((JsonValue.JsonString) git.elements().get(0)).value(), "active git repo name");
+
+            runtime.coordinator().releaseServiceBuild("acme", "billing");
+            ApiResponse afterPartial = router.handle(new ApiRequest("GET", "/api/status", "", Map.of("Host", "127.0.0.1:9090"), ""));
+            JsonValue.JsonObject rootAfter = (JsonValue.JsonObject) Assert.assertOk(Json.parse(afterPartial.body()), "parse status after release");
+            JsonValue.JsonArray buildsAfter = (JsonValue.JsonArray) ((JsonValue.JsonObject) rootAfter.get("activeOperations").orElseThrow()).get("builds").orElseThrow();
+            Assert.assertEquals(1, buildsAfter.elements().size(), "only remaining build reported after per-target release");
+            Assert.assertEquals("orders", ((JsonValue.JsonString) buildsAfter.elements().get(0)).value(), "remaining build");
+        } finally {
+            runtime.coordinator().releaseServiceBuild("acme", "orders");
+            runtime.coordinator().releaseServiceBuild("acme", "billing");
+            runtime.coordinator().releaseRepositoryGit("acme", "orders-repo");
+        }
+    }
 }

@@ -355,7 +355,20 @@ public final class GitShell {
         Optional<Duration> timeout,
         int jobs
     ) {
-        return runBatch(project, targets, all, profile, GitOperation.CLONE, jobs, repo -> {
+        return cloneRepositories(project, targets, all, profile, force, timeout, jobs, _ -> {});
+    }
+
+    public Result<GitBatchReport, DomainError> cloneRepositories(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs,
+        java.util.function.Consumer<String> onRepoDone
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.CLONE, jobs, onRepoDone, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -381,7 +394,20 @@ public final class GitShell {
         Optional<Duration> timeout,
         int jobs
     ) {
-        return runBatch(project, targets, all, profile, GitOperation.FETCH, jobs, repo -> {
+        return fetch(project, targets, all, profile, force, timeout, jobs, _ -> {});
+    }
+
+    public Result<GitBatchReport, DomainError> fetch(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs,
+        java.util.function.Consumer<String> onRepoDone
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.FETCH, jobs, onRepoDone, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -407,7 +433,20 @@ public final class GitShell {
         Optional<Duration> timeout,
         int jobs
     ) {
-        return runBatch(project, targets, all, profile, GitOperation.PULL, jobs, repo -> {
+        return pull(project, targets, all, profile, force, timeout, jobs, _ -> {});
+    }
+
+    public Result<GitBatchReport, DomainError> pull(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        boolean force,
+        Optional<Duration> timeout,
+        int jobs,
+        java.util.function.Consumer<String> onRepoDone
+    ) {
+        return runBatch(project, targets, all, profile, GitOperation.PULL, jobs, onRepoDone, repo -> {
             Result<ObservationAndRun, DomainError> stateRes = readState(project, repo);
             if (stateRes.isErr()) {
                 return new GitRepoOutcome.Failed(repo, errVal(stateRes), Optional.empty());
@@ -678,7 +717,21 @@ public final class GitShell {
         int jobs,
         java.util.function.Function<RepositoryRef, GitRepoOutcome> executorFn
     ) {
+        return runBatch(project, targets, all, profile, operation, jobs, _ -> {}, executorFn);
+    }
+
+    private Result<GitBatchReport, DomainError> runBatch(
+        Project project,
+        List<String> targets,
+        boolean all,
+        Optional<String> profile,
+        GitOperation operation,
+        int jobs,
+        java.util.function.Consumer<String> onRepoDone,
+        java.util.function.Function<RepositoryRef, GitRepoOutcome> executorFn
+    ) {
         Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(onRepoDone, "onRepoDone must not be null");
         if (jobs < 1) {
             return Result.err(DomainError.of("INVALID_JOBS", "Concurrency limit must be >= 1"));
         }
@@ -692,7 +745,13 @@ public final class GitShell {
         }
         List<GitRepoOutcome> outcomes;
         try {
-            outcomes = ParallelBatch.run(repos, jobs, executorFn);
+            outcomes = ParallelBatch.run(repos, jobs, repo -> {
+                try {
+                    return executorFn.apply(repo);
+                } finally {
+                    onRepoDone.accept(repo.name());
+                }
+            });
         } catch (ParallelBatch.BatchInterruptedException e) {
             return Result.err(DomainError.of("GIT_COMMAND_INTERRUPTED", "Interrupted during parallel Git operation"));
         }

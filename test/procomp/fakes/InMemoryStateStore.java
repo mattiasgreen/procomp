@@ -45,7 +45,7 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<Optional<Map<String, String>>, DomainError> readRouting(String project) {
+    public synchronized Result<Optional<Map<String, String>>, DomainError> readRouting(String project) {
         Map<String, String> existing = routingByProject.get(project);
         if (existing == null) {
             return Result.ok(Optional.empty());
@@ -54,13 +54,13 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<Unit, DomainError> writeRouting(String project, Map<String, String> routes) {
+    public synchronized Result<Unit, DomainError> writeRouting(String project, Map<String, String> routes) {
         routingByProject.put(project, new LinkedHashMap<>(routes));
         return Result.ok(Unit.VALUE);
     }
 
     @Override
-    public Result<Optional<ManagedProcessRecord>, DomainError> readManagedProcess(String project, ProcessKey key) {
+    public synchronized Result<Optional<ManagedProcessRecord>, DomainError> readManagedProcess(String project, ProcessKey key) {
         return switch (key) {
             case ProcessKey.Service(String svc) -> Result.ok(
                 Optional.ofNullable(serviceProcesses.getOrDefault(project, Map.of()).get(svc))
@@ -76,7 +76,7 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<Unit, DomainError> writeManagedProcess(String project, ProcessKey key, ManagedProcessRecord record) {
+    public synchronized Result<Unit, DomainError> writeManagedProcess(String project, ProcessKey key, ManagedProcessRecord record) {
         switch (key) {
             case ProcessKey.Service(String svc) ->
                 serviceProcesses.computeIfAbsent(project, _ -> new LinkedHashMap<>()).put(svc, record);
@@ -92,7 +92,7 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<Unit, DomainError> deleteManagedProcess(String project, ProcessKey key) {
+    public synchronized Result<Unit, DomainError> deleteManagedProcess(String project, ProcessKey key) {
         switch (key) {
             case ProcessKey.Service(String svc) -> {
                 Map<String, ManagedProcessRecord> map = serviceProcesses.get(project);
@@ -145,7 +145,7 @@ public final class InMemoryStateStore implements StateStore {
         return projectStateDir(project).resolve("logs").resolve(baseName + suffix);
     }
 
-    public InMemoryStateStore appendLog(Path logPath, String text) {
+    public synchronized InMemoryStateStore appendLog(Path logPath, String text) {
         Path norm = logPath.toAbsolutePath().normalize();
         byte[] prev = logs.getOrDefault(norm, new byte[0]);
         byte[] added = text.getBytes(StandardCharsets.UTF_8);
@@ -156,14 +156,14 @@ public final class InMemoryStateStore implements StateStore {
         return this;
     }
 
-    public InMemoryStateStore replaceLog(Path logPath, String text) {
+    public synchronized InMemoryStateStore replaceLog(Path logPath, String text) {
         Path norm = logPath.toAbsolutePath().normalize();
         logs.put(norm, text.getBytes(StandardCharsets.UTF_8));
         return this;
     }
 
     @Override
-    public Result<String, DomainError> readLogText(Path logPath) {
+    public synchronized Result<String, DomainError> readLogText(Path logPath) {
         byte[] data = logs.get(logPath.toAbsolutePath().normalize());
         if (data == null) {
             return Result.err(DomainError.of("LOG_NOT_FOUND", "Log file not found: " + logPath, Map.of("path", logPath.toString())));
@@ -172,7 +172,7 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<LogChunk, DomainError> readLogChunk(Path logPath, long byteOffset) {
+    public synchronized Result<LogChunk, DomainError> readLogChunk(Path logPath, long byteOffset) {
         byte[] data = logs.get(logPath.toAbsolutePath().normalize());
         if (data == null) {
             return Result.err(DomainError.of("LOG_NOT_FOUND", "Log file not found: " + logPath, Map.of("path", logPath.toString())));
@@ -183,7 +183,7 @@ public final class InMemoryStateStore implements StateStore {
     }
 
     @Override
-    public Result<LogPage, DomainError> readLogPageBackward(
+    public synchronized Result<LogPage, DomainError> readLogPageBackward(
         Path logPath,
         OptionalLong beforeOffset,
         int maxLines,

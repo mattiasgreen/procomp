@@ -32,46 +32,46 @@ public final class FakeProcessRunner implements ProcessRunner {
         this.clock = clock;
     }
 
-    public FakeProcessRunner onAttachedExit(java.util.function.Function<SpawnRequest, ExitOutcome> handler) {
+    public synchronized FakeProcessRunner onAttachedExit(java.util.function.Function<SpawnRequest, ExitOutcome> handler) {
         this.attachedOutcomeHandler = handler;
         return this;
     }
 
-    public FakeProcessRunner registerProcess(ObservedProcess snapshot) {
+    public synchronized FakeProcessRunner registerProcess(ObservedProcess snapshot) {
         processes.put(snapshot.pid(), snapshot);
         return this;
     }
 
-    public FakeProcessRunner setRssBytes(long pid, long rssBytes) {
+    public synchronized FakeProcessRunner setRssBytes(long pid, long rssBytes) {
         rssOverrides.put(pid, rssBytes);
         return this;
     }
 
-    public int rssSnapshotCalls() {
+    public synchronized int rssSnapshotCalls() {
         return rssSnapshotCalls;
     }
 
-    public FakeProcessRunner markExited(long pid) {
+    public synchronized FakeProcessRunner markExited(long pid) {
         processes.remove(pid);
         rssOverrides.remove(pid);
         return this;
     }
 
-    public FakeProcessRunner failNextSpawn(DomainError error) {
+    public synchronized FakeProcessRunner failNextSpawn(DomainError error) {
         this.spawnError = error;
         return this;
     }
 
-    public List<SpawnRequest> spawnedRequests() {
+    public synchronized List<SpawnRequest> spawnedRequests() {
         return List.copyOf(spawnedRequests);
     }
 
-    public List<Long> stoppedPids() {
+    public synchronized List<Long> stoppedPids() {
         return List.copyOf(stoppedPids);
     }
 
     @Override
-    public Result<SpawnedProcess, DomainError> spawnDetached(SpawnRequest request) {
+    public synchronized Result<SpawnedProcess, DomainError> spawnDetached(SpawnRequest request) {
         if (spawnError != null) {
             DomainError err = spawnError;
             spawnError = null;
@@ -101,6 +101,10 @@ public final class FakeProcessRunner implements ProcessRunner {
             return spawnedRes.castError();
         }
         SpawnedProcess spawned = ((Result.Ok<SpawnedProcess, DomainError>) spawnedRes).value();
+        java.util.function.Function<SpawnRequest, ExitOutcome> handler;
+        synchronized (this) {
+            handler = attachedOutcomeHandler;
+        }
         return Result.ok(new RunningProcess() {
             @Override
             public long pid() {
@@ -119,9 +123,11 @@ public final class FakeProcessRunner implements ProcessRunner {
 
             @Override
             public ExitOutcome awaitExit(Optional<Duration> timeout) {
-                ExitOutcome outcome = attachedOutcomeHandler.apply(request);
+                ExitOutcome outcome = handler.apply(request);
                 if (outcome instanceof ExitOutcome.Exited) {
-                    processes.remove(spawned.pid());
+                    synchronized (FakeProcessRunner.this) {
+                        processes.remove(spawned.pid());
+                    }
                 }
                 return outcome;
             }
@@ -129,18 +135,18 @@ public final class FakeProcessRunner implements ProcessRunner {
     }
 
     @Override
-    public Result<Optional<ObservedProcess>, DomainError> inspect(long pid) {
+    public synchronized Result<Optional<ObservedProcess>, DomainError> inspect(long pid) {
         return Result.ok(Optional.ofNullable(processes.get(pid)));
     }
 
     @Override
-    public boolean isAlive(long pid) {
+    public synchronized boolean isAlive(long pid) {
         ObservedProcess snap = processes.get(pid);
         return snap != null && snap.alive();
     }
 
     @Override
-    public Result<Unit, DomainError> stopTree(long pid, Duration gracefulTimeout) {
+    public synchronized Result<Unit, DomainError> stopTree(long pid, Duration gracefulTimeout) {
         stoppedPids.add(pid);
         processes.remove(pid);
         rssOverrides.remove(pid);
@@ -148,7 +154,7 @@ public final class FakeProcessRunner implements ProcessRunner {
     }
 
     @Override
-    public Map<Long, Long> snapshotRssBytes() {
+    public synchronized Map<Long, Long> snapshotRssBytes() {
         rssSnapshotCalls++;
         Map<Long, Long> snapshot = new LinkedHashMap<>();
         for (ObservedProcess proc : processes.values()) {

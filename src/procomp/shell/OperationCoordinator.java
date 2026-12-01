@@ -1,5 +1,6 @@
 package procomp.shell;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -91,6 +92,31 @@ public final class OperationCoordinator {
 
     public void releaseRepositoryGit(String projectName, String repositoryName) {
         activeRepoGitOps.remove(key(projectName, repositoryName));
+    }
+
+    /** Returns a sorted snapshot of Services with an in-flight process operation for {@code projectName}. */
+    public List<String> activeServiceProcesses(String projectName) {
+        return activeTargets(activeServiceProcessOps, projectName);
+    }
+
+    /** Returns a sorted snapshot of Services with an in-flight or queued Build Run for {@code projectName}. */
+    public List<String> activeServiceBuilds(String projectName) {
+        return activeTargets(activeServiceBuildOps, projectName);
+    }
+
+    /** Returns a sorted snapshot of Repositories with an in-flight or queued Git Run for {@code projectName}. */
+    public List<String> activeRepositoryGits(String projectName) {
+        return activeTargets(activeRepoGitOps, projectName);
+    }
+
+    private static List<String> activeTargets(ConcurrentHashMap<String, String> map, String projectName) {
+        Objects.requireNonNull(projectName, "projectName must not be null");
+        String prefix = projectName + "\0";
+        return map.keySet().stream()
+            .filter(k -> k.startsWith(prefix))
+            .map(k -> k.substring(prefix.length()))
+            .sorted()
+            .toList();
     }
 
     private static String key(String projectName, String target) {
