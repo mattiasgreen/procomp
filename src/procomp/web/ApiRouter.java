@@ -12,8 +12,10 @@ import procomp.core.diagnostics.ShellDialect;
 import procomp.core.git.GitHooksInstallResult;
 import procomp.core.git.GitHooksReport;
 import procomp.core.process.InspectionReport;
+import procomp.core.process.ManagedProcessRecord;
 import procomp.core.project.ProfileDefinition;
 import procomp.core.project.Project;
+import procomp.core.project.ServiceDefinition;
 import procomp.core.routing.Route;
 import procomp.core.routing.RoutingTable;
 import procomp.shell.BuildShell;
@@ -55,9 +57,12 @@ import procomp.shell.ProjectLoader.LoadedProject;
 import procomp.shell.RoutingShell;
 import procomp.shell.StatusShell;
 import procomp.shell.StatusShell.EstateStatus;
+import procomp.shell.TargetScope;
 import procomp.shell.ports.Clock;
 import procomp.shell.ports.DiagnosticStore.DiagnosticQuery;
+import procomp.shell.ports.ProcessKey;
 import procomp.shell.ports.ProgressObserver.ProgressEvent;
+import procomp.shell.ports.StateStore;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -250,6 +255,13 @@ public final class ApiRouter {
                 return methodNotAllowed(method, "GET");
             }
             return handleStatus(request.rawQuery());
+        }
+
+        if ("/api/operations".equals(path)) {
+            if (!"GET".equals(method)) {
+                return methodNotAllowed(method, "GET");
+            }
+            return handleOperations();
         }
 
         if ("/api/builds/start".equals(path)) {
@@ -556,19 +568,33 @@ public final class ApiRouter {
         EstateStatus estate = ((Result.Ok<EstateStatus, DomainError>) estateRes).value();
 
         List<ProfileDefinition> profiles = List.copyOf(project.profiles().values());
-        Map<String, JsonValue> activeOps = new LinkedHashMap<>();
-        activeOps.put("builds", stringListJson(runtime.coordinator().activeServiceBuilds(project.name())));
-        activeOps.put("git", stringListJson(runtime.coordinator().activeRepositoryGits(project.name())));
-        activeOps.put("processes", stringListJson(runtime.coordinator().activeServiceProcesses(project.name())));
-
         Map<String, JsonValue> envelope = new LinkedHashMap<>();
         envelope.put("data", DomainJson.estateStatus(estate));
         envelope.put("scope", Json.str(scope.name().toLowerCase(Locale.ROOT)));
-        envelope.put("activeOperations", Json.obj(activeOps));
+        envelope.put("activeOperations", activeOperationsJson(project.name()));
         envelope.put("profiles", DomainJson.profilesArray(profiles));
         envelope.put("configPath", Json.str(loaded.configPath().toString()));
         envelope.put("cliCommand", Json.str(cliCommand));
         return ApiResponse.json(200, Json.obj(envelope));
+    }
+
+    private ApiResponse handleOperations() {
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, "");
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        Map<String, JsonValue> envelope = new LinkedHashMap<>();
+        envelope.put("data", activeOperationsJson(project.name()));
+        return ApiResponse.json(200, Json.obj(envelope));
+    }
+
+    private JsonValue activeOperationsJson(String projectName) {
+        Map<String, JsonValue> activeOps = new LinkedHashMap<>();
+        activeOps.put("builds", stringListJson(runtime.coordinator().activeServiceBuilds(projectName)));
+        activeOps.put("git", stringListJson(runtime.coordinator().activeRepositoryGits(projectName)));
+        activeOps.put("processes", stringListJson(runtime.coordinator().activeServiceProcesses(projectName)));
+        return Json.obj(activeOps);
     }
 
     private static JsonValue stringListJson(List<String> values) {
@@ -1208,7 +1234,8 @@ public final class ApiRouter {
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
-        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "start");
+        List<String> guardTargets = resolveProcessGuardTargets(project, services, all, profile, true);
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), guardTargets, "start");
         if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
         }
@@ -1320,16 +1347,21 @@ public final class ApiRouter {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         String cliCommand = cli.start(services, all, profile, detach, timeout);
 
-        sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
-
         Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
         if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
             sendSseError(sink, err, cliCommand);
             return;
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
-        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "start");
+        List<String> guardTargets = resolveProcessGuardTargets(project, services, all, profile, true);
+        Map<String, JsonValue> metaObj = new LinkedHashMap<>();
+        metaObj.put("cliCommand", Json.str(cliCommand));
+        metaObj.put("targets", stringListJson(guardTargets));
+        sink.send("meta", Json.stringify(Json.obj(metaObj)));
+
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), guardTargets, "start");
         if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             sendSseError(sink, err, cliCommand);
             return;
@@ -1349,10 +1381,12 @@ public final class ApiRouter {
             Result<StartResult, DomainError> startRes = ((Result.Ok<ProcessShell, DomainError>) shellRes).value()
                 .start(project, new StartRequest(services, all, profile, detach, timeout, jobs));
             if (startRes instanceof Result.Err<StartResult, DomainError>(DomainError err)) {
+                releaseServiceProcessGuards(project.name(), acquired);
                 sendSseError(sink, err, cliCommand);
                 return;
             }
             StartResult result = ((Result.Ok<StartResult, DomainError>) startRes).value();
+            releaseServiceProcessGuards(project.name(), acquired);
             Map<String, JsonValue> doneObj = new LinkedHashMap<>();
             doneObj.put("data", DomainJson.startResult(result));
             doneObj.put("cliCommand", Json.str(cliCommand));
@@ -1403,7 +1437,8 @@ public final class ApiRouter {
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
-        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "stop");
+        List<String> guardTargets = resolveProcessGuardTargets(project, services, all, profile, false);
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), guardTargets, "stop");
         if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
         }
@@ -1475,7 +1510,8 @@ public final class ApiRouter {
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
-        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "restart");
+        List<String> guardTargets = resolveProcessGuardTargets(project, services, all, profile, false);
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), guardTargets, "restart");
         if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
         }
@@ -1582,16 +1618,22 @@ public final class ApiRouter {
 
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         String cliCommand = cli.restart(services, all, profile, detach, timeout);
-        sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
 
         Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
         if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            sink.send("meta", Json.stringify(Json.obj(Map.of("cliCommand", Json.str(cliCommand)))));
             sendSseError(sink, err, cliCommand);
             return;
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
 
-        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), services, "restart");
+        List<String> guardTargets = resolveProcessGuardTargets(project, services, all, profile, false);
+        Map<String, JsonValue> metaObj = new LinkedHashMap<>();
+        metaObj.put("cliCommand", Json.str(cliCommand));
+        metaObj.put("targets", stringListJson(guardTargets));
+        sink.send("meta", Json.stringify(Json.obj(metaObj)));
+
+        Result<List<String>, DomainError> acquiredRes = acquireServiceProcessGuards(project.name(), guardTargets, "restart");
         if (acquiredRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
             sendSseError(sink, err, cliCommand);
             return;
@@ -1614,10 +1656,12 @@ public final class ApiRouter {
                     new RestartRequest(services, all, profile, detach, timeout, RestartRequest.DEFAULT_GRACEFUL_TIMEOUT, jobs)
                 );
             if (restartRes instanceof Result.Err<RestartResult, DomainError>(DomainError err)) {
+                releaseServiceProcessGuards(project.name(), acquired);
                 sendSseError(sink, err, cliCommand);
                 return;
             }
             RestartResult result = ((Result.Ok<RestartResult, DomainError>) restartRes).value();
+            releaseServiceProcessGuards(project.name(), acquired);
             Map<String, JsonValue> doneObj = new LinkedHashMap<>();
             doneObj.put("data", DomainJson.restartResult(result));
             doneObj.put("cliCommand", Json.str(cliCommand));
@@ -1625,6 +1669,55 @@ public final class ApiRouter {
         } finally {
             releaseServiceProcessGuards(project.name(), acquired);
         }
+    }
+
+    private List<String> resolveProcessGuardTargets(
+        Project project,
+        List<String> services,
+        boolean all,
+        Optional<String> profile,
+        boolean isStart
+    ) {
+        if (!services.isEmpty()) {
+            return services.stream().distinct().toList();
+        }
+        if (profile.isPresent()) {
+            Result<List<ServiceDefinition>, DomainError> profRes = TargetScope.resolveProfileServices(project, profile.get());
+            if (profRes instanceof Result.Ok<List<ServiceDefinition>, DomainError>(List<ServiceDefinition> list)) {
+                return list.stream().map(ServiceDefinition::name).toList();
+            }
+            return List.of();
+        }
+        if (all) {
+            return List.copyOf(project.services().keySet());
+        }
+        if (isStart) {
+            Result<RoutingShell, DomainError> routingShellRes = runtime.routingShell();
+            if (routingShellRes instanceof Result.Ok<RoutingShell, DomainError>(RoutingShell routingShell)) {
+                Result<RoutingTable, DomainError> tableRes = routingShell.showRoutes(project);
+                if (tableRes instanceof Result.Ok<RoutingTable, DomainError>(RoutingTable routing)) {
+                    return routing.localServices().stream()
+                        .filter(name -> project.service(name).isPresent())
+                        .toList();
+                }
+            }
+            return List.of();
+        }
+        Optional<StateStore> stateStoreOpt = runtime.stateStore();
+        if (stateStoreOpt.isEmpty()) {
+            return List.of();
+        }
+        StateStore stateStore = stateStoreOpt.get();
+        List<String> managed = new ArrayList<>();
+        for (String svcName : project.services().keySet()) {
+            Result<Optional<ManagedProcessRecord>, DomainError> recRes =
+                stateStore.readManagedProcess(project.name(), new ProcessKey.Service(svcName));
+            if (recRes instanceof Result.Ok<Optional<ManagedProcessRecord>, DomainError>(Optional<ManagedProcessRecord> rec)
+                && rec.isPresent()) {
+                managed.add(svcName);
+            }
+        }
+        return managed;
     }
 
     private Result<List<String>, DomainError> acquireServiceProcessGuards(

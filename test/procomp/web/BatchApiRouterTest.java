@@ -237,4 +237,116 @@ public final class BatchApiRouterTest {
             runtime.coordinator().releaseRepositoryGit("acme", "orders-repo");
         }
     }
+
+    public static void testOperationsEndpointReturnsActiveOperationsWithoutDiscovery() {
+        Path configPath = Path.of("C:/dev/acme/procomp.json").toAbsolutePath().normalize();
+        InMemoryConfigSource configSource = new InMemoryConfigSource(configPath.getParent())
+            .withFile(configPath, CONFIG_JSON);
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+
+        ProcompRuntime runtime = ProcompRuntime.builder()
+            .configSource(configSource)
+            .stateStore(store)
+            .processRunner(new FakeProcessRunner(clock))
+            .portScanner(new FakePortScanner())
+            .httpClient(new FakeHttpClient())
+            .projectFiles(new FakeProjectFiles())
+            .clock(clock)
+            .build();
+        LiveProjectHolder holder = new LiveProjectHolder(
+            Assert.assertOk(runtime.projectLoader(), "projectLoader"),
+            Optional.of(configPath)
+        );
+        ApiRouter router = new ApiRouter(runtime, holder, 9090);
+
+        // Non-GET rejected with 405
+        ApiResponse badMethod = router.handle(new ApiRequest("POST", "/api/operations", "", mutatingHeaders(), ""));
+        Assert.assertEquals(405, badMethod.statusCode(), "POST /api/operations returns 405");
+
+        Assert.assertTrue(runtime.coordinator().tryAcquireServiceBuild("acme", "orders", "build").isEmpty(), "acquire build");
+        Assert.assertTrue(runtime.coordinator().tryAcquireRepositoryGit("acme", "orders-repo", "fetch").isEmpty(), "acquire git");
+        Assert.assertTrue(runtime.coordinator().tryAcquireServiceProcess("acme", "billing", "start").isEmpty(), "acquire process");
+        try {
+            ApiResponse resp = router.handle(new ApiRequest("GET", "/api/operations", "", getHeaders(), ""));
+            Assert.assertEquals(200, resp.statusCode(), "GET /api/operations returns 200");
+            JsonValue.JsonObject root = (JsonValue.JsonObject) Assert.assertOk(Json.parse(resp.body()), "parse ops");
+            JsonValue.JsonObject data = (JsonValue.JsonObject) root.get("data").orElseThrow();
+            Assert.assertEquals(1, ((JsonValue.JsonArray) data.get("builds").orElseThrow()).elements().size(), "1 build");
+            Assert.assertEquals(1, ((JsonValue.JsonArray) data.get("git").orElseThrow()).elements().size(), "1 git");
+            Assert.assertEquals(1, ((JsonValue.JsonArray) data.get("processes").orElseThrow()).elements().size(), "1 process");
+        } finally {
+            runtime.coordinator().releaseServiceBuild("acme", "orders");
+            runtime.coordinator().releaseRepositoryGit("acme", "orders-repo");
+            runtime.coordinator().releaseServiceProcess("acme", "billing");
+        }
+    }
+
+    public static void testStartStreamMetaIncludesResolvedLocalTargetsAndReleasesGuardsBeforeDone() {
+        Path configPath = Path.of("C:/dev/acme/procomp.json").toAbsolutePath().normalize();
+        InMemoryConfigSource configSource = new InMemoryConfigSource(configPath.getParent())
+            .withFile(configPath, CONFIG_JSON);
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        FakeProjectFiles files = new FakeProjectFiles();
+        Project project = Assert.assertOk(
+            ProjectResolver.resolve(configPath, CONFIG_JSON, _ -> Result.ok(Optional.empty()), Map.of()),
+            "resolve project"
+        );
+        for (var svc : project.services().values()) {
+            files.withDirectory(svc.workingDir());
+        }
+        Assert.assertOk(new RoutingShell(store).updateRoutes(project, List.of("orders"), Route.LOCAL), "route orders local");
+
+        ProcompRuntime runtime = ProcompRuntime.builder()
+            .configSource(configSource)
+            .stateStore(store)
+            .processRunner(new FakeProcessRunner(clock))
+            .portScanner(new FakePortScanner())
+            .httpClient(new FakeHttpClient())
+            .projectFiles(files)
+            .clock(clock)
+            .build();
+        LiveProjectHolder holder = new LiveProjectHolder(
+            Assert.assertOk(runtime.projectLoader(), "projectLoader"),
+            Optional.of(configPath)
+        );
+        ApiRouter router = new ApiRouter(runtime, holder, 9090);
+
+        List<String> events = new java.util.ArrayList<>();
+        List<List<String>> activeAtDone = new java.util.ArrayList<>();
+        List<String> metaPayloads = new java.util.ArrayList<>();
+        router.handleSse(
+            new ApiRequest("POST", "/api/services/start/stream", "", mutatingHeaders(), "{\"services\":[],\"detach\":true}"),
+            new ApiRouter.SseSink() {
+                @Override
+                public boolean send(String eventName, String data) {
+                    events.add(eventName);
+                    if ("meta".equals(eventName)) {
+                        metaPayloads.add(data);
+                    }
+                    if ("done".equals(eventName)) {
+                        activeAtDone.add(runtime.coordinator().activeServiceProcesses("acme"));
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean isOpen() {
+                    return true;
+                }
+
+                @Override
+                public void close() {}
+            }
+        );
+
+        Assert.assertTrue(events.contains("meta") && events.contains("done"), "meta and done sent");
+        JsonValue.JsonObject meta = (JsonValue.JsonObject) Assert.assertOk(Json.parse(metaPayloads.get(0)), "parse meta");
+        JsonValue.JsonArray targets = (JsonValue.JsonArray) meta.get("targets").orElseThrow();
+        Assert.assertEquals(1, targets.elements().size(), "only LOCAL target resolved");
+        Assert.assertEquals("orders", ((JsonValue.JsonString) targets.elements().get(0)).value(), "orders target");
+        Assert.assertEquals(1, activeAtDone.size(), "done observed");
+        Assert.assertTrue(activeAtDone.get(0).isEmpty(), "process guards already released before done event");
+    }
 }

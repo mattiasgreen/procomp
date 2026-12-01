@@ -948,6 +948,263 @@ final class WebUiPlaywrightE2ETest {
         }
     }
 
+    @Test
+    void bulkStartDoesNotLoseSpinnersOrGetStuckOnPartialPollWhenInFlightPollRacesWithCompletion() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                java.util.concurrent.atomic.AtomicInteger statusCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+                java.util.concurrent.atomic.AtomicReference<com.microsoft.playwright.Route> heldPartialPoll =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+                java.util.concurrent.atomic.AtomicBoolean startDoneSent = new java.util.concurrent.atomic.AtomicBoolean(false);
+                java.util.concurrent.atomic.AtomicBoolean finalRefreshServed = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+                page.route("**/api/status**", route -> {
+                    int call = statusCalls.incrementAndGet();
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text();
+                    if (call == 1) {
+                        // Initial load: all 4 services STOPPED
+                        String allStopped = body.replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"");
+                        route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(allStopped));
+                        return;
+                    }
+                    if (!startDoneSent.get()) {
+                        // Mid-action auto-refresh poll: hold it open so it races with SSE done!
+                        heldPartialPoll.set(route);
+                        return;
+                    }
+                    // Post-done forced refresh: all 4 services HEALTHY
+                    finalRefreshServed.set(true);
+                    String allHealthy = body.replace("\"health\":\"STOPPED\"", "\"health\":\"HEALTHY\"");
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(allHealthy));
+                });
+
+                java.util.concurrent.atomic.AtomicReference<com.microsoft.playwright.Route> heldStream =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+                page.route("**/api/services/start/stream", route -> heldStream.set(route));
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // Select all 4 services and trigger Bulk Start -> confirm dialog
+                page.locator("#chk-select-all-services").click();
+                page.locator("#btn-start-local").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isVisible();
+                page.locator("#btn-bulk-confirm-ok").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isHidden();
+
+                // All 4 targeted services must show spinners while the stream is in flight
+                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+
+                // Trigger an in-flight refresh (simulating periodic poll mid-bulk-start)
+                page.evaluate("() => document.getElementById('btn-refresh').click()");
+                long deadline = System.currentTimeMillis() + 5000;
+                while (heldPartialPoll.get() == null && System.currentTimeMillis() < deadline) {
+                    page.waitForTimeout(25);
+                }
+                assertTrue(heldPartialPoll.get() != null, "Expected an in-flight status poll to be captured");
+
+                // Complete the SSE stream BEFORE the older partial poll returns!
+                startDoneSent.set(true);
+                String sseBody =
+                    "event: meta\n"
+                        + "data: {\"cliCommand\":\"procomp start broker notifications orders pricing\",\"targets\":[\"broker\",\"notifications\",\"orders\",\"pricing\"]}\n\n"
+                        + "event: done\n"
+                        + "data: {\"cliCommand\":\"procomp start broker notifications orders pricing\",\"data\":{\"outcomes\":["
+                        + "{\"service\":\"broker\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"notifications\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"orders\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"pricing\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"}"
+                        + "],\"failures\":[]}}\n\n";
+                heldStream.get().fulfill(new Route.FulfillOptions()
+                    .setStatus(200)
+                    .setContentType("text/event-stream; charset=utf-8")
+                    .setBody(sseBody));
+
+                // Wait for the forced post-done refresh to be served
+                deadline = System.currentTimeMillis() + 5000;
+                while (!finalRefreshServed.get() && System.currentTimeMillis() < deadline) {
+                    page.waitForTimeout(25);
+                }
+                assertTrue(finalRefreshServed.get(), "Post-done refresh must be forced even when an older poll is in flight");
+
+                // Now release the stale partial poll (only 2/4 HEALTHY) — it MUST be discarded by statusSeq!
+                com.microsoft.playwright.Route staleRoute = heldPartialPoll.get();
+                com.microsoft.playwright.APIResponse staleUpstream = staleRoute.fetch();
+                String partialBody = staleUpstream.text()
+                    .replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"")
+                    .replaceFirst("\"service\":\"broker\"(.*?)\"health\":\"STOPPED\"", "\"service\":\"broker\"$1\"health\":\"HEALTHY\"")
+                    .replaceFirst("\"service\":\"orders\"(.*?)\"health\":\"STOPPED\"", "\"service\":\"orders\"$1\"health\":\"HEALTHY\"");
+                staleRoute.fulfill(new Route.FulfillOptions()
+                    .setStatus(200)
+                    .setContentType("application/json")
+                    .setBody(partialBody));
+
+                // All 4 services must stay HEALTHY with zero spinners (never overwritten by stale 2/4 poll!)
+                assertThat(serviceRow("broker").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("notifications").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("orders").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("pricing").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(page.locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+
+                page.unroute("**/api/services/start/stream");
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
+    @Test
+    void bulkStartLocalOnlySpinsLocalServicesAndStartingHealthSpins() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                java.util.concurrent.atomic.AtomicBoolean simulateStarting = new java.util.concurrent.atomic.AtomicBoolean(false);
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text().replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"");
+                    if (simulateStarting.get()) {
+                        body = body.replaceFirst(
+                            "\"service\":\"orders\"(.*?)\"health\":\"STOPPED\"",
+                            "\"service\":\"orders\"$1\"health\":\"STARTING\""
+                        );
+                    }
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
+                });
+
+                java.util.concurrent.atomic.AtomicReference<com.microsoft.playwright.Route> heldStream =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+                page.route("**/api/services/start/stream", route -> heldStream.set(route));
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // In hybrid-routed: broker & orders are LOCAL; notifications & pricing are REMOTE.
+                // Switch to Local Only or click Start All? Default scope is ALL, so enable Local Only to get Start LOCAL.
+                page.locator("#btn-services-local-only").click();
+                assertThat(page.locator("#btn-start-local")).hasText("Start LOCAL");
+                page.locator("#btn-start-local").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isVisible();
+                page.locator("#btn-bulk-confirm-ok").click();
+                assertThat(page.locator("#bulk-confirm-dialog")).isHidden();
+
+                // Show all services again while Start LOCAL is still in flight
+                page.locator("#btn-services-local-only").click();
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // ONLY LOCAL services (broker, orders, notifications) spin; REMOTE service (pricing) does NOT spin!
+                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+
+                // Complete stream with orders still STARTING -> STARTING badge keeps its spinner!
+                simulateStarting.set(true);
+                heldStream.get().fulfill(new Route.FulfillOptions()
+                    .setStatus(200)
+                    .setContentType("text/event-stream; charset=utf-8")
+                    .setBody("event: done\ndata: {\"data\":{\"outcomes\":[],\"failures\":[]}}\n\n"));
+
+                assertThat(serviceRow("orders").locator("button[data-pill='health']")).containsText("STARTING");
+                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+
+                page.unroute("**/api/services/start/stream");
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
+    @Test
+    void asyncBulkBuildAutoSettlesViaLightweightOperationsEndpointWhenAutoRefreshIsOff() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                java.util.concurrent.atomic.AtomicBoolean batchActive = new java.util.concurrent.atomic.AtomicBoolean(false);
+                java.util.concurrent.atomic.AtomicInteger statusCallsAfterStart = new java.util.concurrent.atomic.AtomicInteger(0);
+                java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+                page.route("**/api/status**", route -> {
+                    if (started.get()) {
+                        statusCallsAfterStart.incrementAndGet();
+                    }
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String patched = upstream.text()
+                        .replace("\"displayState\":\"NO_BUILDER\"", "\"displayState\":\"SUCCEEDED\"");
+                    if (batchActive.get()) {
+                        patched = patched
+                            .replace(
+                                "\"activeOperations\":{\"builds\":[],\"git\":[],\"processes\":[]}",
+                                "\"activeOperations\":{\"builds\":[\"broker\",\"notifications\",\"orders\",\"pricing\"],\"git\":[],\"processes\":[]}"
+                            )
+                            .replaceFirst("\"service\":\"broker\"(.*?)\"displayState\":\"SUCCEEDED\"", "\"service\":\"broker\"$1\"displayState\":\"RUNNING\"");
+                    }
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(patched));
+                });
+
+                java.util.concurrent.atomic.AtomicInteger opsPollCount = new java.util.concurrent.atomic.AtomicInteger(0);
+                page.route("**/api/operations", route -> {
+                    opsPollCount.incrementAndGet();
+                    String opsBody = batchActive.get()
+                        ? "{\"data\":{\"builds\":[\"broker\",\"notifications\",\"orders\",\"pricing\"],\"git\":[],\"processes\":[]}}"
+                        : "{\"data\":{\"builds\":[],\"git\":[],\"processes\":[]}}";
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(opsBody));
+                });
+
+                page.route("**/api/builds/start", route -> {
+                    batchActive.set(true);
+                    started.set(true);
+                    route.fulfill(new Route.FulfillOptions()
+                        .setStatus(202)
+                        .setContentType("application/json")
+                        .setBody("{\"data\":{\"status\":\"ACCEPTED\",\"targets\":[\"broker\",\"notifications\",\"orders\",\"pricing\"]},\"cliCommand\":\"procomp build broker notifications orders pricing\"}"));
+                });
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // Turn Auto-refresh OFF
+                page.locator("#chk-auto-refresh").uncheck();
+                assertThat(page.locator("#poll-label")).hasText("Manual");
+
+                // Trigger Bulk Build across all 4 services
+                page.locator("#chk-select-all-services").click();
+                page.locator("#btn-build-scope").click();
+                page.locator("#btn-bulk-confirm-ok").click();
+
+                // Initial post-202 refresh shows RUNNING/QUEUED spinners
+                assertThat(serviceRow("broker").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='build']")).containsText("QUEUED");
+                assertEquals(1, statusCallsAfterStart.get(), "Exactly one heavy /api/status call right after 202 Accepted");
+
+                // Wait for lightweight /api/operations to be polled while still active -> zero extra heavy /api/status calls!
+                long deadline = System.currentTimeMillis() + 5000;
+                while (opsPollCount.get() < 2 && System.currentTimeMillis() < deadline) {
+                    page.waitForTimeout(50);
+                }
+                assertTrue(opsPollCount.get() >= 2, "Lightweight /api/operations should poll while active");
+                assertEquals(1, statusCallsAfterStart.get(), "No extra heavy /api/status calls while active operations unchanged");
+
+                // Now mark background builds finished -> lightweight watcher detects completion and triggers 1 final refresh automatically!
+                batchActive.set(false);
+                assertThat(serviceRow("broker").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(serviceRow("pricing").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(page.locator("button[data-pill='build'] .cell-spinner")).hasCount(0);
+                assertEquals(2, statusCallsAfterStart.get(), "Exactly one final /api/status refresh when operations complete");
+
+                page.unroute("**/api/builds/start");
+                page.unroute("**/api/operations");
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
     private void clickHealthMenuAction(Locator row, String actionName) {
         row.locator("button[data-pill='health']").click();
         page.locator("#pill-action-menu")

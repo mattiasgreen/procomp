@@ -8,6 +8,7 @@ import {
   fetchGatewayLogs,
   fetchGitBranches,
   fetchInspect,
+  fetchOperations,
   fetchServiceLogs,
   fetchStatus,
   gitCancel,
@@ -34,6 +35,7 @@ import {
 import { initDiagnosticsDrawer } from './diagnostics.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 5000;
+const OPERATIONS_POLL_INTERVAL_MS = 800;
 const INITIAL_LOG_LINES = 200;
 const OLDER_LOG_PAGE_LINES = 200;
 const MAX_LOG_LINES = 5000;
@@ -64,6 +66,9 @@ const state = {
     git: new Set(),
     processes: new Set(),
   },
+  operationsWatcherTimer: null,
+  operationsWatcherInFlight: false,
+  lastOperationsKey: '',
   pollTimer: null,
   statusInFlightCount: 0,
   statusSeq: 0,
@@ -873,9 +878,25 @@ function renderProfiles() {
   }
 }
 
-function isServiceStarting(serviceName) {
+function isServiceStarting(serviceName, row = null) {
   for (const entry of state.activeStarts.values()) {
-    if (entry.services.length === 0 || entry.services.includes(serviceName)) {
+    if (entry.targets && entry.targets.size > 0) {
+      if (entry.targets.has(serviceName)) {
+        return true;
+      }
+      continue;
+    }
+    if (entry.services.length > 0) {
+      if (entry.services.includes(serviceName)) {
+        return true;
+      }
+      continue;
+    }
+    if (entry.all) {
+      return true;
+    }
+    const targetRow = row || (state.estate?.services || []).find((s) => s.service === serviceName);
+    if (!targetRow || targetRow.route === 'LOCAL') {
       return true;
     }
   }
@@ -1025,7 +1046,9 @@ function renderServices() {
     const healthSpinning =
       isCellPending(row.service, 'health') ||
       state.pendingStops.has(row.service) ||
-      isServiceStarting(row.service) ||
+      isServiceStarting(row.service, row) ||
+      state.activeOperations.processes.has(row.service) ||
+      row.health === 'STARTING' ||
       row.health === 'STOPPING';
     const healthBtn = el('button', `badge badge-clickable badge-pill-trigger ${healthBadgeClass(row.health)}`);
     healthBtn.type = 'button';
@@ -1285,6 +1308,8 @@ async function refreshStatus({ explicit = false, force = false } = {}) {
     state.activeOperations.builds = new Set(Array.isArray(activeOps.builds) ? activeOps.builds : []);
     state.activeOperations.git = new Set(Array.isArray(activeOps.git) ? activeOps.git : []);
     state.activeOperations.processes = new Set(Array.isArray(activeOps.processes) ? activeOps.processes : []);
+    state.lastOperationsKey = serializeActiveOperations(state.activeOperations);
+    syncOperationsWatcher();
 
     if (payload.cliCommand) {
       setCliCommand(payload.cliCommand, { explicit });
@@ -1392,6 +1417,69 @@ function stopPolling() {
     window.clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
+}
+
+function hasActiveServerOperations(ops = state.activeOperations) {
+  return ops.builds.size > 0 || ops.git.size > 0 || ops.processes.size > 0;
+}
+
+function serializeActiveOperations(ops) {
+  const b = [...ops.builds].sort().join(',');
+  const g = [...ops.git].sort().join(',');
+  const p = [...ops.processes].sort().join(',');
+  return `${b}|${g}|${p}`;
+}
+
+function stopOperationsWatcher() {
+  if (state.operationsWatcherTimer !== null) {
+    window.clearInterval(state.operationsWatcherTimer);
+    state.operationsWatcherTimer = null;
+  }
+  state.operationsWatcherInFlight = false;
+}
+
+function syncOperationsWatcher() {
+  if (!hasActiveServerOperations() || document.visibilityState !== 'visible') {
+    stopOperationsWatcher();
+    return;
+  }
+  if (state.operationsWatcherTimer !== null) {
+    return;
+  }
+  state.operationsWatcherTimer = window.setInterval(async () => {
+    if (state.operationsWatcherInFlight || document.visibilityState !== 'visible') {
+      return;
+    }
+    if (!hasActiveServerOperations()) {
+      stopOperationsWatcher();
+      return;
+    }
+    state.operationsWatcherInFlight = true;
+    try {
+      const payload = await fetchOperations();
+      const raw = payload?.data || {};
+      const nextOps = {
+        builds: new Set(Array.isArray(raw.builds) ? raw.builds : []),
+        git: new Set(Array.isArray(raw.git) ? raw.git : []),
+        processes: new Set(Array.isArray(raw.processes) ? raw.processes : []),
+      };
+      const nextKey = serializeActiveOperations(nextOps);
+      const changed = nextKey !== state.lastOperationsKey;
+      state.lastOperationsKey = nextKey;
+      const nowEmpty = !hasActiveServerOperations(nextOps);
+      if (nowEmpty) {
+        stopOperationsWatcher();
+      }
+      if (changed) {
+        state.activeOperations = nextOps;
+        await refreshStatus({ explicit: false, force: true });
+      }
+    } catch {
+      // Ignore transient errors from lightweight operations watcher.
+    } finally {
+      state.operationsWatcherInFlight = false;
+    }
+  }, OPERATIONS_POLL_INTERVAL_MS);
 }
 
 /* ---------- Gateway Auto-Reconcile Preference ---------- */
@@ -1517,61 +1605,128 @@ function handleRestartServices(services = [], options = {}) {
   return runStreamingLifecycle('restart', services, 'Managed', 'Restarting…', streamRestartServices, options);
 }
 
+function applyLifecycleOutcomes(data) {
+  const outcomes = Array.isArray(data?.outcomes) ? data.outcomes : [];
+  const rows = state.estate?.services;
+  if (outcomes.length === 0 || !Array.isArray(rows)) {
+    return false;
+  }
+  const byName = new Map(rows.map((r) => [r.service, r]));
+  let updated = false;
+  for (const outcome of outcomes) {
+    const row = byName.get(outcome?.service);
+    if (!row) {
+      continue;
+    }
+    if (outcome.owner !== undefined) {
+      row.owner = outcome.owner;
+    }
+    if (outcome.provenance !== undefined) {
+      row.provenance = outcome.provenance;
+    }
+    if (outcome.health !== undefined) {
+      row.health = outcome.health;
+    }
+    if (outcome.pid !== undefined) {
+      row.pid = outcome.pid;
+    }
+    if (outcome.healthEndpoint !== undefined) {
+      row.healthEndpoint = outcome.healthEndpoint;
+    }
+    if (outcome.healthResponse !== undefined) {
+      row.healthResponse = outcome.healthResponse;
+    }
+    updated = true;
+  }
+  return updated;
+}
+
 function runStreamingLifecycle(prefix, services, emptyLabel, initialMessage, streamFn, options = {}) {
   const id = `${prefix}-${++state.startSeq}`;
   const label = services.length > 0 ? services.join(', ') : emptyLabel;
+  const initialTargets =
+    Array.isArray(options.targetServices) && options.targetServices.length > 0
+      ? options.targetServices
+      : services;
   const entry = {
     label,
     services,
+    targets: new Set(initialTargets),
+    all: Boolean(options.all),
     target: label,
     message: initialMessage,
     stream: null,
     historyEntry: null,
   };
 
-  entry.stream = streamFn(services, {
-    all: Boolean(options.all),
-    profile: options.profile || null,
-    timeoutSeconds: 30,
-    onMeta(payload) {
-      if (payload.cliCommand) {
-        entry.historyEntry = setCliCommand(payload.cliCommand, { explicit: true });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
       }
-    },
-    onProgress(payload) {
-      entry.target = payload.target || label;
-      entry.message = payload.message || initialMessage;
-      renderProgressStrip();
-    },
-    onDone(payload) {
-      if (payload.cliCommand) {
-        setCliCommand(payload.cliCommand, {
-          explicit: true,
-          recordHistory: !entry.historyEntry,
-        });
-      }
-      state.activeStarts.delete(id);
-      renderProgressStrip();
-      clearError();
-      refreshStatus({ explicit: false });
-    },
-    onError(err) {
-      state.activeStarts.delete(id);
-      renderProgressStrip();
-      if (entry.historyEntry) {
-        entry.historyEntry.errorCode = err instanceof ApiError ? err.code : 'ERROR';
-        renderCliHistory();
-        showError(err, { recordCliHistory: false });
-      } else {
-        showError(err);
-      }
-      refreshStatus({ explicit: false });
-    },
-  });
+    };
 
-  state.activeStarts.set(id, entry);
-  renderProgressStrip();
-  renderServices();
+    entry.stream = streamFn(services, {
+      all: Boolean(options.all),
+      profile: options.profile || null,
+      timeoutSeconds: 30,
+      onMeta(payload) {
+        if (payload.cliCommand) {
+          entry.historyEntry = setCliCommand(payload.cliCommand, { explicit: true });
+        }
+        if (Array.isArray(payload.targets) && payload.targets.length > 0) {
+          entry.targets = new Set(payload.targets);
+          renderServices();
+        }
+      },
+      onProgress(payload) {
+        entry.target = payload.target || label;
+        entry.message = payload.message || initialMessage;
+        renderProgressStrip();
+      },
+      async onDone(payload) {
+        if (payload.cliCommand) {
+          setCliCommand(payload.cliCommand, {
+            explicit: true,
+            recordHistory: !entry.historyEntry,
+          });
+        }
+        applyLifecycleOutcomes(payload.data);
+        clearError();
+        try {
+          await refreshStatus({ explicit: false, force: true });
+        } finally {
+          state.activeStarts.delete(id);
+          renderProgressStrip();
+          renderServices();
+          finish();
+        }
+      },
+      async onError(err) {
+        if (entry.historyEntry) {
+          entry.historyEntry.errorCode = err instanceof ApiError ? err.code : 'ERROR';
+          renderCliHistory();
+          showError(err, { recordCliHistory: false });
+        } else {
+          showError(err);
+        }
+        try {
+          await refreshStatus({ explicit: false, force: true });
+        } finally {
+          state.activeStarts.delete(id);
+          renderProgressStrip();
+          renderServices();
+          finish();
+        }
+      },
+    });
+
+    state.activeStarts.set(id, entry);
+    renderProgressStrip();
+    renderServices();
+  });
 }
 
 function handleStopServices(services = [], triggerBtn = null) {
@@ -3258,6 +3413,7 @@ async function confirmDeleteProfile() {
 /* ---------- Event Wiring & Lifecycle ---------- */
 
 function closeAllStreams() {
+  stopOperationsWatcher();
   closeLogStream();
   for (const entry of state.activeStarts.values()) {
     if (entry.stream) {
@@ -3640,9 +3796,9 @@ async function handleBulkStart() {
   markCellsPending(scope.services, 'health');
   try {
     if (allFlag) {
-      await handleStartServices([], { all: true });
+      await handleStartServices([], { all: true, targetServices: scope.services });
     } else {
-      await handleStartServices(explicitTargets);
+      await handleStartServices(explicitTargets, { targetServices: scope.services });
     }
   } finally {
     clearCellsPending(scope.services, 'health');
@@ -3674,7 +3830,7 @@ async function handleBulkRestart() {
 
   markCellsPending(managedTargets, 'health');
   try {
-    await handleRestartServices(explicitTargets);
+    await handleRestartServices(explicitTargets, { targetServices: managedTargets });
   } finally {
     clearCellsPending(managedTargets, 'health');
   }
@@ -4114,6 +4270,11 @@ function init() {
   document.addEventListener('keydown', handleGlobalKeydown);
 
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncOperationsWatcher();
+    } else {
+      stopOperationsWatcher();
+    }
     if (!state.autoRefresh) {
       stopPolling();
       updatePollIndicator('paused', 'Manual');
