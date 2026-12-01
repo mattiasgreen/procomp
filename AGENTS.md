@@ -41,6 +41,10 @@ Organize code into four strict layers with dependencies flowing strictly inward 
 2. **Level 2 (`shell/` + `core/`):** Full use-case orchestration E2E tests wired to reusable in-memory fakes implementing `shell/ports/`—deterministic, zero real OS I/O, no spy/mock frameworks.
 3. **Level 3 (`platform/` + smoke E2E):** Focused integration tests against real OS processes, real TCP ports, temporary state directories, and real HTTP endpoints (tested first-class on Windows as well as POSIX).
 
+## Commits & PRs
+
+- **Conventional Commits:** All commit messages and PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `build`, `ci`, `perf`, `style`, with optional `(scope)` and `!` for breaking changes) so `release-please` generates accurate changelogs and semver bumps.
+
 ## Agent skills
 
 ### Issue tracker
