@@ -25,6 +25,8 @@ import procomp.core.git.RepositoryInstallOutcome;
 import procomp.core.git.RepositoryObservation;
 import procomp.core.git.StashEntry;
 import procomp.core.process.DiagnosticCommand;
+import procomp.core.process.GcTargetResult;
+import procomp.core.process.HostMemory;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ParentProcess;
 import procomp.core.project.ProfileDefinition;
@@ -89,6 +91,7 @@ public final class DomainJson {
             sObj.put("startedAt", strOrNull(row.startedAt().map(Instant::toString)));
             sObj.put("uptimeSeconds", uptimeOrNull(row.uptime()));
             sObj.put("rssBytes", numOrNull(row.rssBytes()));
+            sObj.put("privateBytes", numOrNull(row.privateBytes()));
             sObj.put("stale", Json.bool(row.stale()));
             sObj.put("healthEndpoint", strOrNull(row.healthEndpoint()));
             sObj.put("healthNote", strOrNull(row.healthNote()));
@@ -98,7 +101,51 @@ public final class DomainJson {
         }
         root.put("services", Json.arr(serviceNodes));
         root.put("totalRssBytes", numOrNull(status.totalRssBytes()));
+        root.put("totalPrivateBytes", numOrNull(status.totalPrivateBytes()));
+        root.put("procompMemory", status.procompMemory().<JsonValue>map(DomainJson::procompProcessMemory).orElse(Json.nil()));
+        root.put("hostMemory", status.hostMemory().<JsonValue>map(DomainJson::hostMemory).orElse(Json.nil()));
         root.put("gitHooks", status.gitHooks().<JsonValue>map(DomainJson::gitHooksReport).orElse(Json.nil()));
+        return Json.obj(root);
+    }
+
+    public static JsonValue.JsonObject procompProcessMemory(StatusShell.ProcompProcessMemory mem) {
+        Objects.requireNonNull(mem, "mem must not be null");
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("pid", Json.num(mem.pid()));
+        obj.put("rssBytes", numOrNull(mem.rssBytes()));
+        obj.put("privateBytes", numOrNull(mem.privateBytes()));
+        return Json.obj(obj);
+    }
+
+    public static JsonValue.JsonObject hostMemory(HostMemory host) {
+        Objects.requireNonNull(host, "host must not be null");
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("totalPhysicalBytes", Json.num(host.totalPhysicalBytes()));
+        obj.put("availablePhysicalBytes", numOrNull(host.availablePhysicalBytes()));
+        obj.put("commitLimitBytes", numOrNull(host.commitLimitBytes()));
+        obj.put("systemCommittedBytes", numOrNull(host.systemCommittedBytes()));
+        obj.put("commitAvailableBytes", numOrNull(host.commitAvailableBytes()));
+        return Json.obj(obj);
+    }
+
+    public static JsonValue.JsonObject gcResult(ProcessShell.GcResult result) {
+        Objects.requireNonNull(result, "result must not be null");
+        Map<String, JsonValue> root = new LinkedHashMap<>();
+        root.put("project", Json.str(result.project()));
+        List<JsonValue> items = new ArrayList<>(result.results().size());
+        for (GcTargetResult item : result.results()) {
+            Map<String, JsonValue> o = new LinkedHashMap<>();
+            o.put("target", Json.str(item.target()));
+            o.put("kind", Json.str(item.kind().name()));
+            o.put("disposition", Json.str(item.disposition().name()));
+            o.put("pid", numOrNull(item.pid()));
+            o.put("detail", strOrNull(item.detail()));
+            items.add(Json.obj(o));
+        }
+        root.put("results", Json.arr(items));
+        root.put("ranCount", Json.num(result.ranCount()));
+        root.put("skippedCount", Json.num(result.skippedCount()));
+        root.put("failedCount", Json.num(result.failedCount()));
         return Json.obj(root);
     }
 
@@ -116,6 +163,7 @@ public final class DomainJson {
             gw.put("pid", Json.nil());
             gw.put("uptimeSeconds", Json.nil());
             gw.put("rssBytes", Json.nil());
+            gw.put("privateBytes", Json.nil());
             gw.put("healthEndpoint", Json.nil());
             gw.put("healthResponse", Json.nil());
             gw.put("syncStatus", Json.nil());
@@ -332,6 +380,7 @@ public final class DomainJson {
         root.put("parentChain", Json.arr(parentNodes));
 
         root.put("rssBytes", numOrNull(report.rssBytes()));
+        root.put("privateBytes", numOrNull(report.privateBytes()));
         root.put("healthEndpoint", strOrNull(report.healthEndpoint()));
         root.put("healthResponse", Json.str(report.healthResponse()));
         root.put("outLogPath", Json.str(report.outLogPath().toString()));
@@ -894,6 +943,7 @@ public final class DomainJson {
         target.put("pid", numOrNull(report.discovery().pid()));
         target.put("uptimeSeconds", uptimeOrNull(report.uptime()));
         target.put("rssBytes", numOrNull(report.rssBytes()));
+        target.put("privateBytes", numOrNull(report.privateBytes()));
         target.put("healthEndpoint", strOrNull(report.discovery().healthEndpoint()));
         target.put("healthResponse", Json.str(report.discovery().healthResponse()));
         appendDriftFields(target, report.drift());

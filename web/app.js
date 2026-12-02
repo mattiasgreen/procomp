@@ -11,6 +11,7 @@ import {
   fetchOperations,
   fetchServiceLogs,
   fetchStatus,
+  gcServices,
   gitCancel,
   gitClone,
   gitFetch,
@@ -188,6 +189,14 @@ const dom = {
   gatewayDriftList: document.getElementById('gateway-drift-list'),
   btnDriftReconcile: document.getElementById('btn-drift-reconcile'),
 
+  memorySummaryBar: document.getElementById('memory-summary-bar'),
+  memoryEstateTotal: document.getElementById('memory-estate-total'),
+  memoryEstateShare: document.getElementById('memory-estate-share'),
+  memoryHostRam: document.getElementById('memory-host-ram'),
+  memoryCommitStat: document.getElementById('memory-commit-stat'),
+  memoryHostCommit: document.getElementById('memory-host-commit'),
+  memoryCommitFill: document.getElementById('memory-commit-fill'),
+
   profileList: document.getElementById('profile-list'),
   btnSaveProfile: document.getElementById('btn-save-profile'),
   bulkScopeBadge: document.getElementById('bulk-scope-badge'),
@@ -200,6 +209,7 @@ const dom = {
   btnStartLocal: document.getElementById('btn-start-local'),
   btnRestartManaged: document.getElementById('btn-restart-managed'),
   btnStopManaged: document.getElementById('btn-stop-managed'),
+  btnRunGc: document.getElementById('btn-run-gc'),
   btnClearSelection: document.getElementById('btn-clear-selection'),
 
   servicesSummary: document.getElementById('services-summary'),
@@ -763,10 +773,14 @@ function renderGateway() {
     gw.uptimeSeconds !== null && gw.uptimeSeconds !== undefined
       ? `up ${formatUptime(gw.uptimeSeconds)}`
       : '';
-  dom.gatewayRss.textContent =
-    gw.rssBytes !== null && gw.rssBytes !== undefined
-      ? `${formatBytes(gw.rssBytes)} RSS`
-      : '';
+  const gwMemParts = [];
+  if (gw.rssBytes !== null && gw.rssBytes !== undefined) {
+    gwMemParts.push(`${formatBytes(gw.rssBytes)} RSS`);
+  }
+  if (gw.privateBytes !== null && gw.privateBytes !== undefined) {
+    gwMemParts.push(`${formatBytes(gw.privateBytes)} Private`);
+  }
+  dom.gatewayRss.textContent = gwMemParts.join(' · ');
 
   const isDrifted =
     gw.syncStatus === 'DRIFTED' ||
@@ -916,6 +930,92 @@ function getVisibleServices() {
   });
 }
 
+function renderMemoryBar() {
+  if (!dom.memorySummaryBar) {
+    return;
+  }
+  const estate = state.estate;
+  if (!estate) {
+    dom.memorySummaryBar.hidden = true;
+    return;
+  }
+  const totalRss = estate.totalRssBytes;
+  const totalPriv = estate.totalPrivateBytes;
+  const host = estate.hostMemory;
+  const procomp = estate.procompMemory;
+
+  const hasEstate = (totalRss !== null && totalRss !== undefined) || (totalPriv !== null && totalPriv !== undefined);
+  if (!hasEstate && !host) {
+    dom.memorySummaryBar.hidden = true;
+    return;
+  }
+
+  dom.memorySummaryBar.hidden = false;
+
+  const estateParts = [];
+  if (totalRss !== null && totalRss !== undefined) {
+    estateParts.push(`${formatBytes(totalRss)} RSS`);
+  }
+  if (totalPriv !== null && totalPriv !== undefined) {
+    estateParts.push(`${formatBytes(totalPriv)} Private`);
+  }
+  dom.memoryEstateTotal.textContent = estateParts.length > 0 ? estateParts.join(' · ') : '—';
+
+  // Build breakdown tooltip (Services + Gateway + procomp)
+  const svcRss = (estate.services || []).reduce((acc, s) => acc + (typeof s.rssBytes === 'number' ? s.rssBytes : 0), 0);
+  const svcPriv = (estate.services || []).reduce((acc, s) => acc + (typeof s.privateBytes === 'number' ? s.privateBytes : 0), 0);
+  const gwRss = typeof estate.gateway?.rssBytes === 'number' ? estate.gateway.rssBytes : 0;
+  const gwPriv = typeof estate.gateway?.privateBytes === 'number' ? estate.gateway.privateBytes : 0;
+  const pcRss = typeof procomp?.rssBytes === 'number' ? procomp.rssBytes : 0;
+  const pcPriv = typeof procomp?.privateBytes === 'number' ? procomp.privateBytes : 0;
+  const tipLines = [
+    `Services: ${formatBytes(svcRss)} RSS / ${formatBytes(svcPriv)} Private`,
+    `Gateway: ${formatBytes(gwRss)} RSS / ${formatBytes(gwPriv)} Private`,
+  ];
+  if (procomp) {
+    tipLines.push(`procomp (PID ${procomp.pid}): ${formatBytes(pcRss)} RSS / ${formatBytes(pcPriv)} Private`);
+  }
+  dom.memoryEstateTotal.title = tipLines.join('\n');
+
+  if (host && typeof host.totalPhysicalBytes === 'number' && host.totalPhysicalBytes > 0) {
+    const compareBytes = typeof totalPriv === 'number' ? totalPriv : totalRss;
+    if (typeof compareBytes === 'number') {
+      const pct = Math.min(100, Math.round((compareBytes / host.totalPhysicalBytes) * 100));
+      dom.memoryEstateShare.textContent = `(${formatBytes(compareBytes)} / ${formatBytes(host.totalPhysicalBytes)} · ${pct}% of PC RAM)`;
+    } else {
+      dom.memoryEstateShare.textContent = '';
+    }
+
+    const availPart =
+      typeof host.availablePhysicalBytes === 'number'
+        ? ` (${formatBytes(host.availablePhysicalBytes)} free)`
+        : '';
+    dom.memoryHostRam.textContent = `${formatBytes(host.totalPhysicalBytes)}${availPart}`;
+  } else {
+    dom.memoryEstateShare.textContent = '';
+    dom.memoryHostRam.textContent = '—';
+  }
+
+  if (
+    host &&
+    typeof host.systemCommittedBytes === 'number' &&
+    typeof host.commitLimitBytes === 'number' &&
+    host.commitLimitBytes > 0
+  ) {
+    dom.memoryCommitStat.hidden = false;
+    const leftPart =
+      typeof host.commitAvailableBytes === 'number'
+        ? ` (${formatBytes(host.commitAvailableBytes)} left)`
+        : '';
+    dom.memoryHostCommit.textContent = `${formatBytes(host.systemCommittedBytes)} / ${formatBytes(host.commitLimitBytes)}${leftPart}`;
+    const pct = Math.max(0, Math.min(100, Math.round((host.systemCommittedBytes / host.commitLimitBytes) * 100)));
+    dom.memoryCommitFill.style.width = `${pct}%`;
+    dom.memoryCommitFill.dataset.level = pct >= 85 ? 'danger' : pct >= 70 ? 'warn' : 'ok';
+  } else {
+    dom.memoryCommitStat.hidden = true;
+  }
+}
+
 function renderServices() {
   const services = state.estate?.services || [];
   dom.servicesTbody.replaceChildren();
@@ -923,8 +1023,15 @@ function renderServices() {
   const localCount = services.filter((s) => s.route === 'LOCAL').length;
   const healthyCount = services.filter((s) => s.health === 'HEALTHY').length;
   const totalRss = state.estate?.totalRssBytes;
-  const rssPart =
-    totalRss !== null && totalRss !== undefined ? ` · Total RSS: ${formatBytes(totalRss)}` : '';
+  const totalPriv = state.estate?.totalPrivateBytes;
+  const memParts = [];
+  if (totalRss !== null && totalRss !== undefined) {
+    memParts.push(`${formatBytes(totalRss)} RSS`);
+  }
+  if (totalPriv !== null && totalPriv !== undefined) {
+    memParts.push(`${formatBytes(totalPriv)} Private`);
+  }
+  const rssPart = memParts.length > 0 ? ` · Total: ${memParts.join(' / ')}` : '';
 
   const query = state.servicesFilter.query;
   const localOnly = state.servicesFilter.localOnly;
@@ -950,7 +1057,7 @@ function renderServices() {
   if (services.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services defined in this Project.');
-    td.colSpan = 11;
+    td.colSpan = 12;
     tr.append(td);
     dom.servicesTbody.append(tr);
     renderBulkActionsBar();
@@ -960,7 +1067,7 @@ function renderServices() {
   if (filtered.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services match the current filter.');
-    td.colSpan = 11;
+    td.colSpan = 12;
     tr.append(td);
     dom.servicesTbody.append(tr);
     renderBulkActionsBar();
@@ -1135,13 +1242,14 @@ function renderServices() {
       tdGit.append(gitBtn);
     }
 
-    // PORT, PID, UPTIME, RSS
+    // PORT, PID, UPTIME, RSS, PRIVATE
     const tdPort = el('td', 'mono', row.port ?? '—');
     const tdPid = el('td', 'mono', row.pid ?? '—');
     const tdUptime = el('td', 'mono', formatUptime(row.uptimeSeconds));
     const tdRss = el('td', 'mono', formatBytes(row.rssBytes));
+    const tdPrivate = el('td', 'mono', formatBytes(row.privateBytes));
 
-    tr.append(tdSelect, tdName, tdRoute, tdOwner, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss);
+    tr.append(tdSelect, tdName, tdRoute, tdOwner, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss, tdPrivate);
     dom.servicesTbody.append(tr);
   }
   renderBulkActionsBar();
@@ -1336,6 +1444,7 @@ async function refreshStatus({ explicit = false, force = false } = {}) {
 
     renderHeader();
     renderGitHooks();
+    renderMemoryBar();
     renderGateway();
     renderProfiles();
     renderServices();
@@ -1566,6 +1675,7 @@ async function runAction(
     for (const control of list) {
       control.disabled = false;
     }
+    renderMemoryBar();
     renderGateway();
   }
 }
@@ -2033,6 +2143,7 @@ function renderInspection(report) {
     ['Uptime', formatUptime(report.uptimeSeconds)],
     ['Stale', report.stale ? 'YES' : 'NO'],
     ['RSS', formatBytes(report.rssBytes)],
+    ['Private Bytes', formatBytes(report.privateBytes)],
     ['Health Endpoint', report.healthEndpoint ?? '—'],
     ['Health Response', report.healthResponse || '—'],
     ['Stdout Log Path', report.outLogPath || '—'],
@@ -3657,6 +3768,14 @@ function renderBulkActionsBar() {
     scope.mode === 'selected' ? `Restart Selected (${scope.services.length})` : 'Restart Managed';
   dom.btnStopManaged.textContent =
     scope.mode === 'selected' ? `Stop Selected (${scope.services.length})` : 'Stop Managed';
+  if (dom.btnRunGc) {
+    dom.btnRunGc.textContent =
+      scope.mode === 'selected' ? `Run GC (${scope.services.length})` : 'Run GC';
+    dom.btnRunGc.title =
+      scope.mode === 'selected'
+        ? `Run jcmd GC.run on ${scope.services.length} selected service(s)`
+        : 'Run jcmd GC.run on all running LOCAL Services, Gateway, and procomp';
+  }
 }
 
 function confirmBulkAction({ badge = 'BULK ACTION', title = 'Confirm Bulk Action', summary = '', targets = [], cliCommand = '' }) {
@@ -3865,6 +3984,38 @@ async function handleBulkStop(button) {
   }
 }
 
+async function handleBulkGc(button) {
+  const scope = resolveBulkScope();
+  const explicitTargets = scope.mode === 'selected' ? scope.services : [];
+  const label = explicitTargets.length > 0 ? `${explicitTargets.length} selected` : 'LOCAL + Gateway + procomp';
+  await runAction(
+    button ? [button] : [],
+    async () => {
+      const payload = await gcServices(explicitTargets);
+      const data = payload?.data;
+      if (data && data.failedCount > 0) {
+        const failedDetails = (data.results || [])
+          .filter((r) => r.disposition === 'FAILED')
+          .map((r) => `${r.target}: ${r.detail || 'failed'}`)
+          .join('; ');
+        showError({
+          code: 'JVM_GC_PARTIAL_FAILURE',
+          message: `GC ran on ${data.ranCount} JVM(s), ${data.failedCount} failed: ${failedDetails}`,
+          details: {},
+        });
+      }
+      return payload;
+    },
+    {
+      activity: {
+        title: 'Running JVM GC',
+        target: label,
+        message: `Running jcmd GC.run (${label})…`,
+      },
+    },
+  );
+}
+
 async function handleBulkRoute(route, button) {
   const services = [...state.selectedServices];
   if (services.length === 0) {
@@ -3989,6 +4140,9 @@ function init() {
   dom.btnStartLocal.addEventListener('click', () => handleBulkStart());
   dom.btnRestartManaged.addEventListener('click', () => handleBulkRestart());
   dom.btnStopManaged.addEventListener('click', () => handleBulkStop(dom.btnStopManaged));
+  if (dom.btnRunGc) {
+    dom.btnRunGc.addEventListener('click', () => handleBulkGc(dom.btnRunGc));
+  }
   if (dom.btnBuildScope) {
     dom.btnBuildScope.addEventListener('click', () => handleBulkBuild(dom.btnBuildScope));
   }

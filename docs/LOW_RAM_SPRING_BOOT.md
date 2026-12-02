@@ -88,5 +88,7 @@ Spring Boot's relaxed binding maps uppercase environment variables directly to p
 
 ## 4. Measuring Before & After with `procomp`
 
-1. **Estate overview:** Run `procomp status` (or `procomp status --json`) to see per-`Service` `RSS`, `Gateway` `RSS`, and `Total RSS` across your running estate.
-2. **Per-Service deep dive:** Run `procomp inspect <service>` to see the `Process`'s `RSS` and copy-pasteable `jcmd <pid> ...` diagnostic commands (`GC.heap_info`, `VM.flags`, and `VM.native_memory summary`).
+1. **Estate overview:** Run `procomp status` (or `procomp status --json`) to see per-`Service` `RSS` & `PRIVATE` bytes, `Gateway` memory, `procomp` itself, total estate usage, and host RAM / Commit Limit headroom.
+2. **Per-Service deep dive:** Run `procomp inspect <service>` to see the `Process`'s `RSS`, `Private Bytes`, and copy-pasteable `jcmd <pid> ...` diagnostic commands (`GC.heap_info`, `VM.flags`, and `VM.native_memory summary`).
+3. **Trigger GC on demand:** Run `procomp gc` (or click **Run GC** in `procomp ui`) to execute `jcmd <pid> GC.run` across running `LOCAL` Services, the `Gateway`, and `procomp`.
+4. **Windows Memory Compression:** On 16 GB Windows laptops, keep Memory Compression enabled (`Get-MMAgent` in PowerShell should show `MemoryCompression : True`) so idle Java pages compress in RAM instead of paging to SSD.

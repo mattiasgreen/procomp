@@ -5,11 +5,14 @@ import procomp.core.build.ObservedBuildRun;
 import procomp.core.common.Json;
 import procomp.core.common.Result;
 import procomp.core.process.DiagnosticCommand;
+import procomp.core.process.GcTargetResult;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ParentProcess;
 import procomp.core.project.Project;
 import procomp.core.routing.Route;
 import procomp.shell.DomainJson;
+import procomp.shell.ProcessShell.GcRequest;
+import procomp.shell.ProcessShell.GcResult;
 import procomp.shell.ProcessShell.RestartRequest;
 import procomp.shell.ProcessShell.RestartResult;
 import procomp.shell.ProcessShell.RestartServiceOutcome;
@@ -31,8 +34,10 @@ import java.util.List;
  */
 public final class ProcessCli {
 
-    public sealed interface Action permits Action.Inspect, Action.Start, Action.Stop, Action.Restart {
+    public sealed interface Action permits Action.Inspect, Action.Start, Action.Stop, Action.Restart, Action.Gc {
         record Inspect(String serviceName, boolean json) implements Action {}
+
+        record Gc(List<String> services, boolean json) implements Action {}
 
         record Start(
             List<String> services,
@@ -69,8 +74,27 @@ public final class ProcessCli {
             case "start" -> parseStart(args);
             case "stop" -> parseStop(args);
             case "restart" -> parseRestart(args);
+            case "gc" -> parseGc(args);
             default -> Result.err("Unknown process command '" + command + "'.");
         };
+    }
+
+    private static Result<Action, String> parseGc(List<String> args) {
+        boolean json = false;
+        List<String> services = new ArrayList<>();
+        for (String arg : args) {
+            if ("--json".equals(arg)) {
+                json = true;
+            } else if (arg.startsWith("-")) {
+                return Result.err("Unknown option '" + arg + "' for 'gc'. Usage: procomp gc [service...] [--json]");
+            } else {
+                if (arg.isBlank()) {
+                    return Result.err("Service name must not be blank.");
+                }
+                services.add(arg);
+            }
+        }
+        return Result.ok(new Action.Gc(services, json));
     }
 
     private static Result<Action, String> parseStop(List<String> args) {
@@ -337,7 +361,40 @@ public final class ProcessCli {
                     }
                 }
             );
+            case Action.Gc(List<String> services, boolean json) -> {
+                Result<GcResult, procomp.core.common.DomainError> res = runtime.processShell()
+                    .flatMap(shell -> shell.gc(project, new GcRequest(services)));
+                if (res instanceof Result.Err<GcResult, procomp.core.common.DomainError>(var err)) {
+                    runtime.err().println("Error: " + err.format());
+                    yield 1;
+                }
+                GcResult result = ((Result.Ok<GcResult, procomp.core.common.DomainError>) res).value();
+                if (json) {
+                    runtime.out().println(Json.stringify(DomainJson.gcResult(result)));
+                } else {
+                    renderGcResult(result, runtime.out());
+                }
+                yield result.failedCount() > 0 ? 1 : 0;
+            }
         };
+    }
+
+    private static void renderGcResult(GcResult result, PrintWriter out) {
+        if (result.results().isEmpty()) {
+            out.println("No GC targets found.");
+            return;
+        }
+        for (GcTargetResult item : result.results()) {
+            String pidPart = item.pid().map(p -> " (PID " + p + ")").orElse("");
+            String status = switch (item.disposition()) {
+                case RAN -> "GC ran";
+                case SKIPPED_NOT_RUNNING -> "skipped (not running)";
+                case SKIPPED_NON_JVM -> "skipped (not a JVM process)";
+                case FAILED -> "FAILED: " + item.detail().orElse("unknown error");
+            };
+            out.println("  " + item.target() + pidPart + ": " + status);
+        }
+        out.println("Summary: " + result.ranCount() + " ran, " + result.skippedCount() + " skipped, " + result.failedCount() + " failed.");
     }
 
     private static void renderStartResult(StartResult result, PrintWriter out) {
@@ -507,6 +564,7 @@ public final class ProcessCli {
         out.println("Uptime:          " + report.uptime().map(CliFormat::formatDuration).orElse("-"));
         out.println("Stale:           " + (report.stale() ? "YES" : "no"));
         out.println("RSS:             " + report.rssBytes().map(CliFormat::formatBytes).orElse("-"));
+        out.println("Private Bytes:   " + report.privateBytes().map(CliFormat::formatBytes).orElse("-"));
         out.println("Command Line:    " + report.commandLine().orElse("-"));
         if (!report.arguments().isEmpty()) {
             out.println("Arguments:       " + String.join(" ", report.arguments()));

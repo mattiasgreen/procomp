@@ -156,7 +156,8 @@ public final class StatusCliTest {
         Assert.assertEquals(0, driftedRes.exitCode(), "status drifted exits 0");
         Assert.assertContains(driftedRes.stdout(), "DRIFTED (4)", "Gateway summary shows DRIFTED (4)");
         Assert.assertContains(driftedRes.stdout(), "90 MB RSS", "Gateway summary includes RSS");
-        Assert.assertContains(driftedRes.stdout(), "Total RSS: 440 MB", "prints Total RSS summary");
+        Assert.assertContains(driftedRes.stdout(), "PRIVATE", "table contains PRIVATE header");
+        Assert.assertContains(driftedRes.stdout(), "Memory: 440 MB RSS", "prints Memory summary");
 
         CliResult jsonRes = runCli(richConfig, stateStore, processRunner, portScanner, httpClient, projectFiles, clock, "status", "--json");
         Assert.assertEquals(0, jsonRes.exitCode(), "status --json exits 0");

@@ -92,6 +92,13 @@ export function fetchInspect(serviceName) {
   return requestJson(`/api/services/${encodeURIComponent(serviceName)}/inspect`);
 }
 
+export function gcServices(services = []) {
+  return requestJson('/api/services/gc', {
+    method: 'POST',
+    body: JSON.stringify({ services: Array.isArray(services) ? services : [] }),
+  });
+}
+
 export function updateRoutes(services, route) {
   return requestJson('/api/routes', {
     method: 'PUT',

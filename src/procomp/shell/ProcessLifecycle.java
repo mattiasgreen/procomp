@@ -10,11 +10,13 @@ import procomp.core.process.DiscoveryInput;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthCheck;
 import procomp.core.process.HealthState;
+import procomp.core.process.HostMemory;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortBinding;
+import procomp.core.process.ProcessMemory;
 import procomp.core.process.ProcessPlanner;
 import procomp.core.process.ProcessPlanner.RestartAction;
 import procomp.core.process.ProcessPlanner.StartAction;
@@ -129,9 +131,42 @@ final class ProcessLifecycle {
         return snapshot;
     }
 
+    Map<Long, ProcessMemory> snapshotProcessMemory() {
+        Map<Long, ProcessMemory> snapshot = processRunner.snapshotProcessMemory();
+        if (snapshot.isEmpty()) {
+            observer.diagnostic(DiagnosticCategory.DISCOVERY, "batch memory snapshot returned no entries");
+        } else {
+            observer.diagnostic(DiagnosticCategory.DISCOVERY, "batch memory snapshot captured " + snapshot.size() + " processes");
+        }
+        return snapshot;
+    }
+
+    Optional<HostMemory> snapshotHostMemory() {
+        return processRunner.snapshotHostMemory();
+    }
+
+    Optional<Long> currentPid() {
+        return processRunner.currentPid();
+    }
+
+    Result<String, DomainError> runJvmGc(long pid, Duration timeout) {
+        return processRunner.runJvmGc(pid, timeout);
+    }
+
     Optional<Long> resolveRssBytes(DiscoveryResult discovery, Map<Long, Long> rssSnapshot) {
         Optional<Long> resolved = DiscoveryEngine.resolveRssBytes(discovery, rssSnapshot);
         if (resolved.isEmpty() && discovery.health().isLive() && discovery.pid().isPresent()) {
+            observer.diagnostic(
+                DiagnosticCategory.DISCOVERY,
+                discovery.target() + ": RSS unavailable for PID " + discovery.pid().get()
+            );
+        }
+        return resolved;
+    }
+
+    ProcessMemory resolveProcessMemory(DiscoveryResult discovery, Map<Long, ProcessMemory> memorySnapshot) {
+        ProcessMemory resolved = DiscoveryEngine.resolveProcessMemory(discovery, memorySnapshot);
+        if (resolved.rssBytes().isEmpty() && discovery.health().isLive() && discovery.pid().isPresent()) {
             observer.diagnostic(
                 DiagnosticCategory.DISCOVERY,
                 discovery.target() + ": RSS unavailable for PID " + discovery.pid().get()
@@ -311,20 +346,21 @@ final class ProcessLifecycle {
         Optional<String> liveGatewayRoute
     ) {
         DiscoveryResult disc = ctx.discovery();
-        Map<Long, Long> rssMap = Map.of();
+        Map<Long, ProcessMemory> memoryMap = Map.of();
         if (disc.health().isLive()
             && disc.pid().isPresent()
-            && disc.process().flatMap(ObservedProcess::rssBytes).isEmpty()) {
-            rssMap = snapshotRssBytes();
+            && (disc.process().flatMap(ObservedProcess::rssBytes).isEmpty()
+                || disc.process().flatMap(ObservedProcess::privateBytes).isEmpty())) {
+            memoryMap = snapshotProcessMemory();
         }
-        InspectionReport report = DiscoveryEngine.inspect(
+        InspectionReport report = DiscoveryEngine.inspectWithMemory(
             ctx.target(),
             disc,
             ctx.managedRecord(),
             desiredRoute,
             liveGatewayRoute,
             clock.now(),
-            rssMap
+            memoryMap
         );
         if (report.rssBytes().isEmpty() && disc.health().isLive() && disc.pid().isPresent()) {
             observer.diagnostic(

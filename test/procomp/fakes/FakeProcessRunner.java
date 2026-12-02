@@ -3,7 +3,9 @@ package procomp.fakes;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.process.HostMemory;
 import procomp.core.process.ObservedProcess;
+import procomp.core.process.ProcessMemory;
 import procomp.shell.ports.Clock;
 import procomp.shell.ports.ProcessRunner;
 
@@ -21,6 +23,11 @@ public final class FakeProcessRunner implements ProcessRunner {
     private long nextPid = 10000;
     private final Map<Long, ObservedProcess> processes = new LinkedHashMap<>();
     private final Map<Long, Long> rssOverrides = new LinkedHashMap<>();
+    private final Map<Long, ProcessMemory> memoryOverrides = new LinkedHashMap<>();
+    private Optional<HostMemory> hostMemory = Optional.empty();
+    private Optional<Long> currentPid = Optional.empty();
+    private final List<Long> gcPids = new ArrayList<>();
+    private final Map<Long, DomainError> gcErrors = new LinkedHashMap<>();
     private int rssSnapshotCalls = 0;
     private final List<SpawnRequest> spawnedRequests = new ArrayList<>();
     private final List<Long> stoppedPids = new ArrayList<>();
@@ -45,6 +52,30 @@ public final class FakeProcessRunner implements ProcessRunner {
     public synchronized FakeProcessRunner setRssBytes(long pid, long rssBytes) {
         rssOverrides.put(pid, rssBytes);
         return this;
+    }
+
+    public synchronized FakeProcessRunner setProcessMemory(long pid, long rssBytes, long privateBytes) {
+        memoryOverrides.put(pid, ProcessMemory.of(rssBytes, privateBytes));
+        return this;
+    }
+
+    public synchronized FakeProcessRunner setHostMemory(HostMemory hostMemory) {
+        this.hostMemory = Optional.of(hostMemory);
+        return this;
+    }
+
+    public synchronized FakeProcessRunner setCurrentPid(long pid) {
+        this.currentPid = Optional.of(pid);
+        return this;
+    }
+
+    public synchronized FakeProcessRunner failGc(long pid, DomainError error) {
+        gcErrors.put(pid, error);
+        return this;
+    }
+
+    public synchronized List<Long> gcPids() {
+        return List.copyOf(gcPids);
     }
 
     public synchronized int rssSnapshotCalls() {
@@ -164,5 +195,41 @@ public final class FakeProcessRunner implements ProcessRunner {
         }
         snapshot.putAll(rssOverrides);
         return Map.copyOf(snapshot);
+    }
+
+    @Override
+    public synchronized Map<Long, ProcessMemory> snapshotProcessMemory() {
+        Map<Long, Long> rss = snapshotRssBytes();
+        Map<Long, ProcessMemory> result = new LinkedHashMap<>();
+        for (Map.Entry<Long, Long> entry : rss.entrySet()) {
+            result.put(entry.getKey(), ProcessMemory.ofRss(entry.getValue()));
+        }
+        for (ObservedProcess proc : processes.values()) {
+            if (proc.alive() && (proc.rssBytes().isPresent() || proc.privateBytes().isPresent())) {
+                result.put(proc.pid(), new ProcessMemory(proc.rssBytes(), proc.privateBytes()));
+            }
+        }
+        result.putAll(memoryOverrides);
+        return Map.copyOf(result);
+    }
+
+    @Override
+    public synchronized Optional<HostMemory> snapshotHostMemory() {
+        return hostMemory;
+    }
+
+    @Override
+    public synchronized Optional<Long> currentPid() {
+        return currentPid;
+    }
+
+    @Override
+    public synchronized Result<String, DomainError> runJvmGc(long pid, Duration timeout) {
+        gcPids.add(pid);
+        DomainError err = gcErrors.get(pid);
+        if (err != null) {
+            return Result.err(err);
+        }
+        return Result.ok("GC.run completed");
     }
 }
