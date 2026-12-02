@@ -322,6 +322,13 @@ public final class ApiRouter {
             return methodNotAllowed(method, "POST");
         }
 
+        if ("/api/services/gc".equals(path)) {
+            if (!"POST".equals(method)) {
+                return methodNotAllowed(method, "POST");
+            }
+            return handleGcServices(request);
+        }
+
         if ("/api/gateway/start".equals(path)) {
             if (!"POST".equals(method)) {
                 return methodNotAllowed(method, "POST");
@@ -1403,6 +1410,39 @@ public final class ApiRouter {
         } finally {
             releaseServiceProcessGuards(project.name(), acquired);
         }
+    }
+
+    private ApiResponse handleGcServices(ApiRequest request) {
+        Result<JsonValue.JsonObject, DomainError> objRes = parseJsonObject(request.body(), true);
+        if (objRes instanceof Result.Err<JsonValue.JsonObject, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        JsonValue.JsonObject obj = ((Result.Ok<JsonValue.JsonObject, DomainError>) objRes).value();
+
+        Result<List<String>, DomainError> servicesRes = readStringList(obj, "services", false);
+        if (servicesRes instanceof Result.Err<List<String>, DomainError>(DomainError err)) {
+            return errorResponse(400, err, "");
+        }
+        List<String> services = ((Result.Ok<List<String>, DomainError>) servicesRes).value();
+        String cliCommand = cli.gc(services);
+
+        Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
+        if (loadedRes instanceof Result.Err<LoadedProject, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+
+        Result<ProcessShell, DomainError> shellRes = runtime.processShell();
+        if (shellRes instanceof Result.Err<ProcessShell, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        ProcessShell processShell = ((Result.Ok<ProcessShell, DomainError>) shellRes).value();
+        Result<ProcessShell.GcResult, DomainError> gcRes = processShell.gc(project, new ProcessShell.GcRequest(services));
+        if (gcRes instanceof Result.Err<ProcessShell.GcResult, DomainError>(DomainError err)) {
+            return domainErrorResponse(err, cliCommand);
+        }
+        ProcessShell.GcResult result = ((Result.Ok<ProcessShell.GcResult, DomainError>) gcRes).value();
+        return okEnvelope(DomainJson.gcResult(result), cliCommand);
     }
 
     private ApiResponse handleStopServices(ApiRequest request) {

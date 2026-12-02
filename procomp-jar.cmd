@@ -8,5 +8,5 @@ if not exist "%JAR_PATH%" (
 )
 set "JAVA_BIN=java"
 if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_BIN=%JAVA_HOME%\bin\java.exe"
-"%JAVA_BIN%" -jar "%JAR_PATH%" %*
+"%JAVA_BIN%" -XX:+UseSerialGC -Xms16m -Xmx128m -XX:TieredStopAtLevel=1 -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=15 %PROCOMP_JAVA_OPTS% -jar "%JAR_PATH%" %*
 exit /b %ERRORLEVEL%

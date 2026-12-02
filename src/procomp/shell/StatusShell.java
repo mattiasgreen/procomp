@@ -7,9 +7,11 @@ import procomp.core.common.Result;
 import procomp.core.git.GitHooksReport;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthState;
+import procomp.core.process.HostMemory;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortBinding;
+import procomp.core.process.ProcessMemory;
 import procomp.core.project.Project;
 import procomp.core.project.ServiceDefinition;
 import procomp.core.routing.Route;
@@ -277,13 +279,16 @@ public final class StatusShell {
 
         // Overlap independent OS/Git snapshots concurrently on virtual threads
         Map<Integer, PortBinding> portSnapshot;
-        Map<Long, Long> rssSnapshot;
+        Map<Long, ProcessMemory> memorySnapshot;
+        Optional<HostMemory> hostMemory;
         Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot;
         try (ExecutorService snapExec = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Result<Map<Integer, PortBinding>, DomainError>> portFuture =
                 snapExec.submit(() -> processShell.snapshotServicePorts(project, unmanagedServices));
-            Future<Map<Long, Long>> rssFuture =
-                snapExec.submit(processShell::snapshotRssBytes);
+            Future<Map<Long, ProcessMemory>> memoryFuture =
+                snapExec.submit(processShell::snapshotProcessMemory);
+            Future<Optional<HostMemory>> hostMemoryFuture =
+                snapExec.submit(processShell::snapshotHostMemory);
             Optional<Future<Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError>>> repoFuture =
                 gitShell.map(gs -> snapExec.submit(() -> gs.snapshotRepositories(project, scopedRepos)));
 
@@ -292,7 +297,8 @@ public final class StatusShell {
                 return portSnapRes.castError();
             }
             portSnapshot = ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
-            rssSnapshot = rssFuture.get();
+            memorySnapshot = memoryFuture.get();
+            hostMemory = hostMemoryFuture.get();
             if (repoFuture.isPresent()) {
                 Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError> repoSnapRes =
                     repoFuture.get().get();
@@ -328,7 +334,7 @@ public final class StatusShell {
                 Optional<ManagedProcessRecord> managedRecord =
                     managedRecords.getOrDefault(service.name(), Optional.empty());
                 Result<ServiceStatusRow, DomainError> rowRes =
-                    discoverServiceRow(project, service, routing, managedRecord, portSnapshot, rssSnapshot, finalRepoSnapshot, now);
+                    discoverServiceRow(project, service, routing, managedRecord, portSnapshot, memorySnapshot, finalRepoSnapshot, now);
                 if (rowRes.isErr()) {
                     return rowRes.castError();
                 }
@@ -341,7 +347,7 @@ public final class StatusShell {
                     Optional<ManagedProcessRecord> managedRecord =
                         managedRecords.getOrDefault(service.name(), Optional.empty());
                     futures.add(executor.submit(() ->
-                        discoverServiceRow(project, service, routing, managedRecord, portSnapshot, rssSnapshot, finalRepoSnapshot, now)
+                        discoverServiceRow(project, service, routing, managedRecord, portSnapshot, memorySnapshot, finalRepoSnapshot, now)
                     ));
                 }
                 for (Future<Result<ServiceStatusRow, DomainError>> future : futures) {
@@ -371,12 +377,14 @@ public final class StatusShell {
 
         GatewaySummary gatewaySummary = GatewaySummary.notConfigured();
         if (project.gateway().isPresent()) {
-            Result<GatewayStatusReport, DomainError> gwRes = gatewayShell.status(project, routing, rssSnapshot);
+            Result<GatewayStatusReport, DomainError> gwRes = gatewayShell.statusWithMemory(project, routing, memorySnapshot);
             if (gwRes instanceof Result.Err<GatewayStatusReport, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
             gatewaySummary = GatewaySummary.of(((Result.Ok<GatewayStatusReport, DomainError>) gwRes).value());
         }
+
+        Optional<ProcompProcessMemory> procompMemory = resolveProcompMemory(memorySnapshot);
 
         Optional<GitHooksReport> gitHooksReport = Optional.empty();
         if (gitHooksShell.isPresent() && project.git().flatMap(g -> g.hooks()).isPresent()) {
@@ -387,7 +395,20 @@ public final class StatusShell {
             gitHooksReport = Optional.of(((Result.Ok<GitHooksReport, DomainError>) hooksRes).value());
         }
 
-        return Result.ok(new EstateStatus(project.name(), gatewaySummary, rows, gitHooksReport));
+        return Result.ok(new EstateStatus(project.name(), gatewaySummary, rows, gitHooksReport, procompMemory, hostMemory));
+    }
+
+    private Optional<ProcompProcessMemory> resolveProcompMemory(Map<Long, ProcessMemory> memorySnapshot) {
+        Optional<Long> selfPid = processShell.currentPid();
+        if (selfPid.isEmpty()) {
+            return Optional.empty();
+        }
+        long pid = selfPid.get();
+        ProcessMemory mem = memorySnapshot.get(pid);
+        if (mem == null || mem.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new ProcompProcessMemory(pid, mem.rssBytes(), mem.privateBytes()));
     }
 
     private Result<ServiceStatusRow, DomainError> discoverServiceRow(
@@ -396,7 +417,7 @@ public final class StatusShell {
         RoutingTable routing,
         Optional<ManagedProcessRecord> managedRecord,
         Map<Integer, PortBinding> portSnapshot,
-        Map<Long, Long> rssSnapshot,
+        Map<Long, ProcessMemory> memorySnapshot,
         Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot,
         Instant now
     ) {
@@ -425,7 +446,7 @@ public final class StatusShell {
             buildRun = new ObservedBuildRun(fallback, Optional.empty(), Optional.empty());
         }
 
-        Optional<Long> rssBytes = processShell.resolveRssBytes(disc, rssSnapshot);
+        ProcessMemory memory = processShell.resolveProcessMemory(disc, memorySnapshot);
         Optional<GitShell.RepositoryStatusRow> gitRow = service.repository()
             .map(ref -> repoSnapshot.get(ref.root()));
 
@@ -439,7 +460,8 @@ public final class StatusShell {
             disc.pid(),
             disc.startedAt(),
             disc.uptime(now),
-            rssBytes,
+            memory.rssBytes(),
+            memory.privateBytes(),
             disc.stale(),
             disc.healthEndpoint(),
             healthNote,
@@ -448,18 +470,43 @@ public final class StatusShell {
         ));
     }
 
+    public record ProcompProcessMemory(
+        long pid,
+        Optional<Long> rssBytes,
+        Optional<Long> privateBytes
+    ) {
+        public ProcompProcessMemory {
+            if (pid <= 0L) {
+                throw new IllegalArgumentException("pid must be positive: " + pid);
+            }
+            Objects.requireNonNull(rssBytes, "rssBytes must not be null");
+            Objects.requireNonNull(privateBytes, "privateBytes must not be null");
+        }
+    }
+
     public record EstateStatus(
         String project,
         GatewaySummary gateway,
         List<ServiceStatusRow> services,
-        Optional<GitHooksReport> gitHooks
+        Optional<GitHooksReport> gitHooks,
+        Optional<ProcompProcessMemory> procompMemory,
+        Optional<HostMemory> hostMemory
     ) {
         public EstateStatus(
             String project,
             GatewaySummary gateway,
             List<ServiceStatusRow> services
         ) {
-            this(project, gateway, services, Optional.empty());
+            this(project, gateway, services, Optional.empty(), Optional.empty(), Optional.empty());
+        }
+
+        public EstateStatus(
+            String project,
+            GatewaySummary gateway,
+            List<ServiceStatusRow> services,
+            Optional<GitHooksReport> gitHooks
+        ) {
+            this(project, gateway, services, gitHooks, Optional.empty(), Optional.empty());
         }
 
         public EstateStatus {
@@ -469,11 +516,13 @@ public final class StatusShell {
             Objects.requireNonNull(gateway, "gateway must not be null");
             services = List.copyOf(services);
             Objects.requireNonNull(gitHooks, "gitHooks must not be null");
+            Objects.requireNonNull(procompMemory, "procompMemory must not be null");
+            Objects.requireNonNull(hostMemory, "hostMemory must not be null");
         }
 
         /**
          * Sum of observed RSS bytes across all running Services ({@code Managed}, {@code Unmanaged},
-         * {@code Conflict}) and the {@code Gateway}, or empty when no running Process reports RSS.
+         * {@code Conflict}), the {@code Gateway}, and {@code procomp} itself, or empty when none reports RSS.
          */
         public Optional<Long> totalRssBytes() {
             long total = 0L;
@@ -486,6 +535,34 @@ public final class StatusShell {
             }
             if (gateway.report().isPresent() && gateway.report().get().rssBytes().isPresent()) {
                 total += gateway.report().get().rssBytes().get();
+                any = true;
+            }
+            if (procompMemory.isPresent() && procompMemory.get().rssBytes().isPresent()) {
+                total += procompMemory.get().rssBytes().get();
+                any = true;
+            }
+            return any ? Optional.of(total) : Optional.empty();
+        }
+
+        /**
+         * Sum of observed Private/Committed bytes across all running Services, the {@code Gateway},
+         * and {@code procomp} itself, or empty when none reports Private Bytes.
+         */
+        public Optional<Long> totalPrivateBytes() {
+            long total = 0L;
+            boolean any = false;
+            for (ServiceStatusRow row : services) {
+                if (row.privateBytes().isPresent()) {
+                    total += row.privateBytes().get();
+                    any = true;
+                }
+            }
+            if (gateway.report().isPresent() && gateway.report().get().privateBytes().isPresent()) {
+                total += gateway.report().get().privateBytes().get();
+                any = true;
+            }
+            if (procompMemory.isPresent() && procompMemory.get().privateBytes().isPresent()) {
+                total += procompMemory.get().privateBytes().get();
                 any = true;
             }
             return any ? Optional.of(total) : Optional.empty();
@@ -521,6 +598,7 @@ public final class StatusShell {
         Optional<Instant> startedAt,
         Optional<Duration> uptime,
         Optional<Long> rssBytes,
+        Optional<Long> privateBytes,
         boolean stale,
         Optional<String> healthEndpoint,
         Optional<String> healthNote,
@@ -542,7 +620,7 @@ public final class StatusShell {
             Optional<String> healthNote
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), stale,
+                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
                 healthEndpoint, healthNote,
                 new ObservedBuildRun(BuildDisplayState.NO_BUILDER, Optional.empty(), Optional.empty()),
                 Optional.empty()
@@ -565,8 +643,31 @@ public final class StatusShell {
             ObservedBuildRun build
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), stale,
+                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
                 healthEndpoint, healthNote, build, Optional.empty()
+            );
+        }
+
+        public ServiceStatusRow(
+            String service,
+            Route route,
+            Ownership ownership,
+            Optional<String> provenance,
+            HealthState health,
+            Optional<Integer> port,
+            Optional<Long> pid,
+            Optional<Instant> startedAt,
+            Optional<Duration> uptime,
+            Optional<Long> rssBytes,
+            boolean stale,
+            Optional<String> healthEndpoint,
+            Optional<String> healthNote,
+            ObservedBuildRun build,
+            Optional<GitShell.RepositoryStatusRow> git
+        ) {
+            this(
+                service, route, ownership, provenance, health, port, pid, startedAt, uptime, rssBytes, Optional.empty(), stale,
+                healthEndpoint, healthNote, build, git
             );
         }
 
@@ -583,6 +684,7 @@ public final class StatusShell {
             Objects.requireNonNull(startedAt, "startedAt must not be null");
             Objects.requireNonNull(uptime, "uptime must not be null");
             Objects.requireNonNull(rssBytes, "rssBytes must not be null");
+            Objects.requireNonNull(privateBytes, "privateBytes must not be null");
             Objects.requireNonNull(healthEndpoint, "healthEndpoint must not be null");
             Objects.requireNonNull(healthNote, "healthNote must not be null");
             Objects.requireNonNull(build, "build must not be null");

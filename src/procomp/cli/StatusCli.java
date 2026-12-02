@@ -74,40 +74,78 @@ public final class StatusCli {
                     row.pid().map(Object::toString).orElse("-"),
                     row.uptime().map(CliFormat::formatDuration).orElse("-"),
                     row.rssBytes().map(CliFormat::formatBytes).orElse("-"),
+                    row.privateBytes().map(CliFormat::formatBytes).orElse("-"),
                     row.stale() ? "YES" : "no"
                 ));
             }
             CliFormat.renderTable(
                 out,
-                List.of("SERVICE", "ROUTE", "OWNER", "HEALTH", "BUILD", "GIT", "PORT", "PID", "UPTIME", "RSS", "STALE"),
+                List.of("SERVICE", "ROUTE", "OWNER", "HEALTH", "BUILD", "GIT", "PORT", "PID", "UPTIME", "RSS", "PRIVATE", "STALE"),
                 rows
             );
         }
         out.println(formatGatewayLine(status.gateway()));
-        status.totalRssBytes().ifPresent(total -> out.println(formatTotalRssLine(status, total)));
+        formatMemorySummaryLine(status).ifPresent(out::println);
         if (status.gitHooks().isPresent() && status.gitHooks().get().hasWarnings()) {
             out.println(GitHooksCli.formatWarningLine(status.gitHooks().get()));
         }
     }
 
-    private static String formatTotalRssLine(EstateStatus status, long totalBytes) {
+    private static Optional<String> formatMemorySummaryLine(EstateStatus status) {
+        if (status.totalRssBytes().isEmpty() && status.totalPrivateBytes().isEmpty() && status.hostMemory().isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> parts = new ArrayList<>();
+        status.totalRssBytes().ifPresent(b -> parts.add(CliFormat.formatBytes(b) + " RSS"));
+        status.totalPrivateBytes().ifPresent(b -> parts.add(CliFormat.formatBytes(b) + " Private"));
+
         int serviceCount = 0;
         for (ServiceStatusRow row : status.services()) {
-            if (row.rssBytes().isPresent()) {
+            if (row.rssBytes().isPresent() || row.privateBytes().isPresent()) {
                 serviceCount++;
             }
         }
         boolean hasGateway = status.gateway().report().isPresent()
-            && status.gateway().report().get().rssBytes().isPresent();
-        String breakdown;
-        if (serviceCount > 0 && hasGateway) {
-            breakdown = serviceCount + (serviceCount == 1 ? " service" : " services") + " + Gateway";
-        } else if (serviceCount > 0) {
-            breakdown = serviceCount + (serviceCount == 1 ? " service" : " services");
-        } else {
-            breakdown = "Gateway";
+            && (status.gateway().report().get().rssBytes().isPresent()
+                || status.gateway().report().get().privateBytes().isPresent());
+        boolean hasProcomp = status.procompMemory().isPresent();
+        List<String> sources = new ArrayList<>();
+        if (serviceCount > 0) {
+            sources.add(serviceCount + (serviceCount == 1 ? " service" : " services"));
         }
-        return "Total RSS: " + CliFormat.formatBytes(totalBytes) + " (" + breakdown + ")";
+        if (hasGateway) {
+            sources.add("Gateway");
+        }
+        if (hasProcomp) {
+            sources.add("procomp");
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!parts.isEmpty()) {
+            sb.append("Memory: ").append(String.join(" / ", parts));
+            if (!sources.isEmpty()) {
+                sb.append(" (").append(String.join(" + ", sources)).append(")");
+            }
+        }
+        if (status.hostMemory().isPresent()) {
+            var host = status.hostMemory().get();
+            if (sb.length() > 0) {
+                sb.append(" | ");
+            }
+            sb.append("Host RAM: ").append(CliFormat.formatBytes(host.totalPhysicalBytes()));
+            host.availablePhysicalBytes().ifPresent(avail ->
+                sb.append(" (").append(CliFormat.formatBytes(avail)).append(" free)")
+            );
+            if (host.systemCommittedBytes().isPresent() && host.commitLimitBytes().isPresent()) {
+                sb.append(" | Commit: ")
+                    .append(CliFormat.formatBytes(host.systemCommittedBytes().get()))
+                    .append(" / ")
+                    .append(CliFormat.formatBytes(host.commitLimitBytes().get()));
+                host.commitAvailableBytes().ifPresent(left ->
+                    sb.append(" (").append(CliFormat.formatBytes(left)).append(" left)")
+                );
+            }
+        }
+        return Optional.of(sb.toString());
     }
 
     private static void renderJson(EstateStatus status, PrintWriter out) {
@@ -123,13 +161,14 @@ public final class StatusCli {
         String health = report.discovery().health().name();
         String pidPart = report.discovery().pid().map(p -> ", PID " + p).orElse("");
         String rssPart = report.rssBytes().map(b -> ", " + CliFormat.formatBytes(b) + " RSS").orElse("");
+        String privPart = report.privateBytes().map(b -> ", " + CliFormat.formatBytes(b) + " Private").orElse("");
         GatewayDriftReport drift = report.drift();
         String syncLabel = switch (drift.syncStatus()) {
             case IN_SYNC -> "IN SYNC";
             case OFFLINE -> "OFFLINE";
             case DRIFTED -> "DRIFTED (" + (drift.drifted().size() + drift.staleMappings().size()) + ")";
         };
-        return "Gateway: port " + report.gateway().port() + ", " + owner + ", " + health + pidPart + rssPart + ", " + syncLabel;
+        return "Gateway: port " + report.gateway().port() + ", " + owner + ", " + health + pidPart + rssPart + privPart + ", " + syncLabel;
     }
 
     private static String formatOwner(Ownership ownership, Optional<String> provenance) {

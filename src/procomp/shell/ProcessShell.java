@@ -2,12 +2,18 @@ package procomp.shell;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.process.DiagnosticCommandAdvisor;
 import procomp.core.process.DiscoveryResult;
+import procomp.core.process.GcTargetResult;
+import procomp.core.process.GcTargetResult.TargetKind;
 import procomp.core.process.HealthState;
+import procomp.core.process.HostMemory;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ManagedProcessRecord;
+import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortBinding;
+import procomp.core.process.ProcessMemory;
 import procomp.core.process.ProcessPlanner;
 import procomp.core.process.ProcessState;
 import procomp.core.project.Project;
@@ -143,6 +149,22 @@ public final class ProcessShell {
         return lifecycle.resolveRssBytes(discovery, rssSnapshot);
     }
 
+    Map<Long, ProcessMemory> snapshotProcessMemory() {
+        return lifecycle.snapshotProcessMemory();
+    }
+
+    ProcessMemory resolveProcessMemory(DiscoveryResult discovery, Map<Long, ProcessMemory> memorySnapshot) {
+        return lifecycle.resolveProcessMemory(discovery, memorySnapshot);
+    }
+
+    Optional<HostMemory> snapshotHostMemory() {
+        return lifecycle.snapshotHostMemory();
+    }
+
+    Optional<Long> currentPid() {
+        return lifecycle.currentPid();
+    }
+
     /**
      * Performs read-only Discovery for a named Service without modifying any state or killing processes.
      */
@@ -191,7 +213,7 @@ public final class ProcessShell {
         Optional<String> liveGatewayRoute = Optional.empty();
         if (project.gateway().isPresent()) {
             Result<GatewayShell.GatewayStatusReport, DomainError> gwStatusRes =
-                gatewayShell.status(project, routing, Map.of());
+                gatewayShell.statusWithMemory(project, routing, Map.of());
             if (gwStatusRes instanceof Result.Err<GatewayShell.GatewayStatusReport, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
@@ -919,5 +941,205 @@ public final class ProcessShell {
         public boolean hasFailures() {
             return !failures.isEmpty();
         }
+    }
+
+    public static final Duration DEFAULT_GC_TIMEOUT = Duration.ofSeconds(10);
+
+    public record GcRequest(List<String> services, Duration timeout) {
+        public GcRequest(List<String> services) {
+            this(services, DEFAULT_GC_TIMEOUT);
+        }
+
+        public GcRequest {
+            services = List.copyOf(Objects.requireNonNull(services, "services must not be null"));
+            Objects.requireNonNull(timeout, "timeout must not be null");
+            if (timeout.isNegative() || timeout.isZero()) {
+                throw new IllegalArgumentException("timeout must be positive");
+            }
+        }
+    }
+
+    public record GcResult(String project, List<GcTargetResult> results) {
+        public GcResult {
+            if (project == null || project.isBlank()) {
+                throw new IllegalArgumentException("project must be non-blank");
+            }
+            results = List.copyOf(Objects.requireNonNull(results, "results must not be null"));
+        }
+
+        public int ranCount() {
+            int count = 0;
+            for (GcTargetResult r : results) {
+                if (r.disposition() == GcTargetResult.Disposition.RAN) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public int skippedCount() {
+            int count = 0;
+            for (GcTargetResult r : results) {
+                if (r.disposition() == GcTargetResult.Disposition.SKIPPED_NOT_RUNNING
+                    || r.disposition() == GcTargetResult.Disposition.SKIPPED_NON_JVM) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public int failedCount() {
+            int count = 0;
+            for (GcTargetResult r : results) {
+                if (r.disposition() == GcTargetResult.Disposition.FAILED) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    /**
+     * Runs {@code jcmd <pid> GC.run} concurrently on live JVM targets.
+     * When {@code request.services()} is empty ({@code LOCAL} scope), targets all {@code LOCAL}-routed
+     * Services plus the Gateway (if configured) and {@code procomp} itself.
+     * When explicit service names are provided, targets only those Services.
+     */
+    public Result<GcResult, DomainError> gc(Project project, GcRequest request) {
+        Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(request, "request must not be null");
+
+        boolean includeEstateExtras = request.services().isEmpty();
+        List<ServiceDefinition> targetServices;
+        if (includeEstateExtras) {
+            Result<RoutingTable, DomainError> routingRes = routingShell.showRoutes(project);
+            if (routingRes instanceof Result.Err<RoutingTable, DomainError>(DomainError err)) {
+                return Result.err(err);
+            }
+            RoutingTable routing = ((Result.Ok<RoutingTable, DomainError>) routingRes).value();
+            List<ServiceDefinition> local = new ArrayList<>();
+            for (ServiceDefinition svc : project.services().values()) {
+                if (routing.routeOf(svc.name()).orElse(Route.REMOTE) == Route.LOCAL) {
+                    local.add(svc);
+                }
+            }
+            targetServices = List.copyOf(local);
+        } else {
+            Set<String> seen = new LinkedHashSet<>();
+            List<ServiceDefinition> resolved = new ArrayList<>(request.services().size());
+            for (String svcName : request.services()) {
+                Optional<ServiceDefinition> svcOpt = requireService(project, svcName);
+                if (svcOpt.isEmpty()) {
+                    return Result.err(unknownServiceError(project, svcName));
+                }
+                if (seen.add(svcName)) {
+                    resolved.add(svcOpt.get());
+                }
+            }
+            targetServices = List.copyOf(resolved);
+        }
+
+        List<GcTargetResult> outcomes = new ArrayList<>();
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            List<java.util.concurrent.Future<GcTargetResult>> futures = new ArrayList<>();
+            for (ServiceDefinition svc : targetServices) {
+                futures.add(executor.submit(() -> runGcForService(project, svc, request.timeout())));
+            }
+            if (includeEstateExtras && project.gateway().isPresent()) {
+                var gatewayDef = project.gateway().get();
+                futures.add(executor.submit(() -> runGcForGateway(project, gatewayDef, request.timeout())));
+            }
+            if (includeEstateExtras) {
+                futures.add(executor.submit(() -> runGcForProcomp(request.timeout())));
+            }
+            for (var future : futures) {
+                outcomes.add(future.get());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Result.err(DomainError.of("GC_INTERRUPTED", "Interrupted while running JVM GC"));
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            if (cause instanceof Error err) {
+                throw err;
+            }
+            return Result.err(DomainError.of(
+                "GC_ERROR",
+                "Failed while running JVM GC: " + (cause != null ? cause.getMessage() : e.getMessage())
+            ));
+        }
+
+        return Result.ok(new GcResult(project.name(), outcomes));
+    }
+
+    private GcTargetResult runGcForService(Project project, ServiceDefinition service, Duration timeout) {
+        Result<DiscoveryContext, DomainError> discRes = lifecycle.discoverService(project.name(), service);
+        if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+            return new GcTargetResult(
+                service.name(),
+                TargetKind.SERVICE,
+                GcTargetResult.Disposition.FAILED,
+                Optional.empty(),
+                Optional.of(err.message())
+            );
+        }
+        DiscoveryResult disc = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery();
+        return runGcForDiscovery(service.name(), TargetKind.SERVICE, disc, timeout);
+    }
+
+    private GcTargetResult runGcForGateway(
+        Project project,
+        procomp.core.project.GatewayDefinition gateway,
+        Duration timeout
+    ) {
+        Result<DiscoveryContext, DomainError> discRes = lifecycle.discoverGateway(project.name(), gateway);
+        if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+            return new GcTargetResult(
+                "gateway",
+                TargetKind.GATEWAY,
+                GcTargetResult.Disposition.FAILED,
+                Optional.empty(),
+                Optional.of(err.message())
+            );
+        }
+        DiscoveryResult disc = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery();
+        return runGcForDiscovery("gateway", TargetKind.GATEWAY, disc, timeout);
+    }
+
+    private GcTargetResult runGcForDiscovery(
+        String targetName,
+        TargetKind kind,
+        DiscoveryResult disc,
+        Duration timeout
+    ) {
+        if (!disc.health().isLive() || disc.pid().isEmpty()) {
+            return GcTargetResult.skippedNotRunning(targetName, kind);
+        }
+        long pid = disc.pid().get();
+        Optional<ObservedProcess> procOpt = disc.process();
+        if (procOpt.isPresent() && !DiagnosticCommandAdvisor.isJvmProcess(procOpt.get())) {
+            return GcTargetResult.skippedNonJvm(targetName, kind, pid);
+        }
+        Result<String, DomainError> gcRes = lifecycle.runJvmGc(pid, timeout);
+        if (gcRes instanceof Result.Err<String, DomainError>(DomainError err)) {
+            return GcTargetResult.failed(targetName, kind, pid, err.message());
+        }
+        return GcTargetResult.ran(targetName, kind, pid);
+    }
+
+    private GcTargetResult runGcForProcomp(Duration timeout) {
+        Optional<Long> pidOpt = lifecycle.currentPid();
+        if (pidOpt.isEmpty()) {
+            return GcTargetResult.skippedNotRunning("procomp", TargetKind.PROCOMP);
+        }
+        long pid = pidOpt.get();
+        Result<String, DomainError> gcRes = lifecycle.runJvmGc(pid, timeout);
+        if (gcRes instanceof Result.Err<String, DomainError>(DomainError err)) {
+            return GcTargetResult.failed("procomp", TargetKind.PROCOMP, pid, err.message());
+        }
+        return GcTargetResult.ran("procomp", TargetKind.PROCOMP, pid);
     }
 }

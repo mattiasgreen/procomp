@@ -2352,3 +2352,63 @@ button.badge-clickable:focus-visible {
   font-size: 12px;
   line-height: 1.5;
 }
+
+.memory-bar {
+  padding: 10px 16px;
+}
+
+.memory-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px 28px;
+}
+
+.memory-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.memory-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.memory-value {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.memory-sub {
+  font-size: 12px;
+}
+
+.memory-meter {
+  width: 90px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.memory-meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--green, #3fb950);
+  transition: width 0.2s ease;
+}
+
+.memory-meter-fill[data-level="warn"] {
+  background: var(--amber, #d29922);
+}
+
+.memory-meter-fill[data-level="danger"] {
+  background: var(--red, #f85149);
+}

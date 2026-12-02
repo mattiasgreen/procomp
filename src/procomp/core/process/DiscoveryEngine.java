@@ -185,6 +185,25 @@ public final class DiscoveryEngine {
         return discovery.pid().map(rssSnapshot::get);
     }
 
+    public static ProcessMemory resolveProcessMemory(
+        DiscoveryResult discovery,
+        java.util.Map<Long, ProcessMemory> memorySnapshot
+    ) {
+        Objects.requireNonNull(discovery, "discovery must not be null");
+        Objects.requireNonNull(memorySnapshot, "memorySnapshot must not be null");
+        if (!discovery.health().isLive()) {
+            return ProcessMemory.EMPTY;
+        }
+        Optional<ProcessMemory> fromSnapshot = discovery.pid().map(memorySnapshot::get);
+        Optional<Long> rss = discovery.process()
+            .flatMap(ObservedProcess::rssBytes)
+            .or(() -> fromSnapshot.flatMap(ProcessMemory::rssBytes));
+        Optional<Long> priv = discovery.process()
+            .flatMap(ObservedProcess::privateBytes)
+            .or(() -> fromSnapshot.flatMap(ProcessMemory::privateBytes));
+        return new ProcessMemory(rss, priv);
+    }
+
     public static InspectionReport inspect(
         ProcessTarget target,
         DiscoveryResult discovery,
@@ -193,7 +212,7 @@ public final class DiscoveryEngine {
         Optional<String> liveGatewayRoute,
         Instant now
     ) {
-        return inspect(target, discovery, managedRecord, desiredRoute, liveGatewayRoute, now, java.util.Map.of());
+        return inspectWithMemory(target, discovery, managedRecord, desiredRoute, liveGatewayRoute, now, java.util.Map.of());
     }
 
     public static InspectionReport inspect(
@@ -205,13 +224,32 @@ public final class DiscoveryEngine {
         Instant now,
         java.util.Map<Long, Long> rssSnapshot
     ) {
+        Objects.requireNonNull(rssSnapshot, "rssSnapshot must not be null");
+        java.util.Map<Long, ProcessMemory> memMap = new java.util.LinkedHashMap<>();
+        for (var entry : rssSnapshot.entrySet()) {
+            if (entry.getValue() != null && entry.getValue() >= 0L) {
+                memMap.put(entry.getKey(), ProcessMemory.ofRss(entry.getValue()));
+            }
+        }
+        return inspectWithMemory(target, discovery, managedRecord, desiredRoute, liveGatewayRoute, now, memMap);
+    }
+
+    public static InspectionReport inspectWithMemory(
+        ProcessTarget target,
+        DiscoveryResult discovery,
+        Optional<ManagedProcessRecord> managedRecord,
+        Optional<String> desiredRoute,
+        Optional<String> liveGatewayRoute,
+        Instant now,
+        java.util.Map<Long, ProcessMemory> memorySnapshot
+    ) {
         Objects.requireNonNull(target, "target must not be null");
         Objects.requireNonNull(discovery, "discovery must not be null");
         Objects.requireNonNull(managedRecord, "managedRecord must not be null");
         Objects.requireNonNull(desiredRoute, "desiredRoute must not be null");
         Objects.requireNonNull(liveGatewayRoute, "liveGatewayRoute must not be null");
         Objects.requireNonNull(now, "now must not be null");
-        Objects.requireNonNull(rssSnapshot, "rssSnapshot must not be null");
+        Objects.requireNonNull(memorySnapshot, "memorySnapshot must not be null");
 
         Optional<Duration> uptime = discovery.uptime(now);
         Optional<String> commandLine = discovery.process()
@@ -225,7 +263,7 @@ public final class DiscoveryEngine {
         List<ParentProcess> parentChain = discovery.process()
             .map(ObservedProcess::parentChain)
             .orElse(List.of());
-        Optional<Long> rssBytes = resolveRssBytes(discovery, rssSnapshot);
+        ProcessMemory memory = resolveProcessMemory(discovery, memorySnapshot);
 
         return new InspectionReport(
             target.name(),
@@ -240,7 +278,8 @@ public final class DiscoveryEngine {
             commandLine,
             arguments,
             parentChain,
-            rssBytes,
+            memory.rssBytes(),
+            memory.privateBytes(),
             discovery.healthEndpoint(),
             discovery.healthResponse(),
             target.stdoutLog(),

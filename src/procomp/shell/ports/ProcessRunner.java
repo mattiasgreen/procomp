@@ -3,7 +3,9 @@ package procomp.shell.ports;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.process.HostMemory;
 import procomp.core.process.ObservedProcess;
+import procomp.core.process.ProcessMemory;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,6 +38,50 @@ public interface ProcessRunner {
      */
     default Map<Long, Long> snapshotRssBytes() {
         return Map.of();
+    }
+
+    /**
+     * Best-effort batch snapshot of process memory (RSS and Private/Committed Bytes) keyed by OS PID.
+     * Defaults to adapting {@link #snapshotRssBytes()} when an implementation only provides RSS.
+     */
+    default Map<Long, ProcessMemory> snapshotProcessMemory() {
+        Map<Long, Long> rss = snapshotRssBytes();
+        if (rss.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, ProcessMemory> result = new LinkedHashMap<>(rss.size());
+        for (Map.Entry<Long, Long> entry : rss.entrySet()) {
+            if (entry.getValue() != null && entry.getValue() >= 0L) {
+                result.put(entry.getKey(), ProcessMemory.ofRss(entry.getValue()));
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    /**
+     * Best-effort snapshot of the host machine's physical RAM and virtual commit limits.
+     */
+    default Optional<HostMemory> snapshotHostMemory() {
+        return Optional.empty();
+    }
+
+    /**
+     * Returns the OS PID of the current {@code procomp} process, or empty in in-memory fakes.
+     */
+    default Optional<Long> currentPid() {
+        return Optional.empty();
+    }
+
+    /**
+     * Requests a JVM garbage collection on the given OS PID (e.g. via {@code jcmd <pid> GC.run}
+     * or in-process {@code System.gc()} when targeting {@link #currentPid()}).
+     */
+    default Result<String, DomainError> runJvmGc(long pid, Duration timeout) {
+        return Result.err(DomainError.of(
+            "JVM_GC_UNSUPPORTED",
+            "JVM GC execution is not supported by this ProcessRunner",
+            Map.of("pid", Long.toString(pid))
+        ));
     }
 
     /**

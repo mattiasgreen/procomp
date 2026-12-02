@@ -426,6 +426,72 @@ public final class StatusShellTest {
         Assert.assertEquals(Ownership.CONFLICT, billing.ownership(), "live accepting port still reports CONFLICT");
     }
 
+    public static void testStatusIncludesProcompMemoryPrivateBytesHostMemoryAndGcRunsOnAllLocalJvms() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadRichProject(root, "secret-mem-gc");
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-11-20T12:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        var portScanner = new FakePortScanner();
+        var httpClient = new FakeHttpClient();
+        var projectFiles = new FakeProjectFiles();
+        var routingShell = new RoutingShell(stateStore);
+        var processShell = new ProcessShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, procomp.shell.ports.ProgressObserver.noop());
+        var gatewayShell = new GatewayShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, procomp.shell.ports.ProgressObserver.noop());
+        var statusShell = new StatusShell(routingShell, processShell, gatewayShell, clock);
+
+        long mb = 1024L * 1024L;
+        long gb = 1024L * mb;
+
+        // Route orders LOCAL; leave billing/payments/shipping REMOTE
+        Assert.assertOk(routingShell.updateRoutes(project, List.of("orders"), Route.LOCAL), "route orders local");
+
+        // orders: MANAGED JVM (PID 4100: 200 MB RSS, 350 MB Private)
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.service("orders"), new ManagedProcessRecord.Running(
+            4100L, Instant.parse("2026-11-20T11:45:00Z"), List.of("java", "-jar", "orders.jar"),
+            Optional.empty(), stateStore.logPath("acme", ProcessKey.service("orders"), false),
+            stateStore.logPath("acme", ProcessKey.service("orders"), true)
+        )), "seed orders");
+        processRunner.registerProcess(new ObservedProcess(
+            4100L, true, Optional.of(Instant.parse("2026-11-20T11:45:00Z")),
+            Optional.of("java -jar orders.jar"), List.of(), List.of(), Optional.empty(), Optional.of("java")
+        ));
+        processRunner.setProcessMemory(4100L, 200L * mb, 350L * mb);
+        httpClient.stubGet(URI.create("http://127.0.0.1:9001/actuator/health"), 200, "UP");
+
+        // gateway: MANAGED JVM (PID 8800: 90 MB RSS, 160 MB Private)
+        portScanner.bind(8080, 8800L);
+        processRunner.registerProcess(new ObservedProcess(
+            8800L, true, Optional.of(Instant.parse("2026-11-20T11:00:00Z")),
+            Optional.of("java -jar wiremock.jar"), List.of(), List.of(), Optional.empty(), Optional.of("java")
+        ));
+        processRunner.setProcessMemory(8800L, 90L * mb, 160L * mb);
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/health"), 200, "OK");
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/mappings"), 200, "{\"mappings\":[]}");
+
+        // procomp itself (PID 9999: 60 MB RSS, 57 MB Private) + HostMemory (16 GB RAM, 6 GB free, 24 GB commit limit, 14 GB committed)
+        processRunner.setCurrentPid(9999L);
+        processRunner.setProcessMemory(9999L, 60L * mb, 57L * mb);
+        processRunner.setHostMemory(new procomp.core.process.HostMemory(
+            16L * gb, Optional.of(6L * gb), Optional.of(24L * gb), Optional.of(14L * gb)
+        ));
+
+        StatusShell.EstateStatus estate = Assert.assertOk(statusShell.status(project), "status succeeds");
+        Assert.assertEquals(Optional.of(350L * mb), estate.totalRssBytes(), "total RSS sums orders + gateway + procomp");
+        Assert.assertEquals(Optional.of(567L * mb), estate.totalPrivateBytes(), "total Private sums orders + gateway + procomp");
+        Assert.assertEquals(9999L, estate.procompMemory().orElseThrow().pid(), "procompMemory pid");
+        Assert.assertEquals(Optional.of(10L * gb), estate.hostMemory().orElseThrow().commitAvailableBytes(), "commit left");
+
+        // Run GC in unselected/LOCAL scope -> targets orders (4100), gateway (8800), and procomp (9999)
+        ProcessShell.GcResult gcAll = Assert.assertOk(
+            processShell.gc(project, new ProcessShell.GcRequest(List.of())),
+            "gc LOCAL succeeds"
+        );
+        Assert.assertEquals(3, gcAll.ranCount(), "GC ran on orders + gateway + procomp");
+        Assert.assertEquals(0, gcAll.failedCount(), "no GC failures");
+        Assert.assertTrue(processRunner.gcPids().containsAll(List.of(4100L, 8800L, 9999L)), "all 3 JVM PIDs received GC");
+    }
+
     private static Project loadRichProject(Path root, String secret) {
         var configSource = new InMemoryConfigSource(root)
             .withEnv("ESTATE_SECRET", secret)

@@ -24,13 +24,13 @@ Summary: 3 started, 0 reused.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     STALE
-broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  no
-orders         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  no
-pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       no
-notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  no
+SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  -        no
+orders         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  -        no
+pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  -        no
 Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
-Total RSS: 480 MB (3 services + Gateway)
+Memory: 480 MB RSS (3 services + Gateway)
 ```
 
 ## Step 2: An externally killed Managed Process is surfaced as CRASHED in status
@@ -38,13 +38,13 @@ Total RSS: 480 MB (3 services + Gateway)
 ```console
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     STALE
-broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  no
-orders         LOCAL   MANAGED  CRASHED  NO_BUILDER  NO_REPO  18101  10002  -       -       no
-pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       no
-notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  no
+SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  -        no
+orders         LOCAL   MANAGED  CRASHED  NO_BUILDER  NO_REPO  18101  10002  -       -       -        no
+pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  -        no
 Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
-Total RSS: 352 MB (2 services + Gateway)
+Memory: 352 MB RSS (2 services + Gateway)
 ```
 
 ## Step 3: Recovering orders and rebuilding its Artifact flags Stale: YES in status and inspect
@@ -66,6 +66,7 @@ PID:             10004
 Uptime:          6s
 Stale:           YES
 RSS:             128 MB
+Private Bytes:   -
 Command Line:    java -Xmx256m -Dserver.port=18101 -jar /in-memory-project/e2e/orders/build/libs/orders-1.0.0.jar
 Arguments:       -Xmx256m -Dserver.port=18101 -jar /in-memory-project/e2e/orders/build/libs/orders-1.0.0.jar
 Parent Chain:
