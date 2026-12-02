@@ -118,6 +118,15 @@ public final class CliCommandFormatter {
         return start(services, false, java.util.Optional.empty(), detach, timeout);
     }
 
+    public String gc(List<String> services) {
+        Objects.requireNonNull(services, "services must not be null");
+        List<String> tokens = base("gc");
+        for (String svc : services) {
+            tokens.add(quoteArg(svc));
+        }
+        return join(tokens);
+    }
+
     public String start(
         List<String> services,
         boolean all,

@@ -164,7 +164,7 @@ public final class Procomp {
     private static Result<CliCommand, String> parseCommand(String command, List<String> subArgs) {
         return switch (command) {
             case "route", "profile" -> RoutingCli.parse(command, subArgs).map(CliCommand.Routing::new);
-            case "start", "stop", "restart", "inspect" -> ProcessCli.parse(command, subArgs).map(CliCommand.ProcessCommand::new);
+            case "start", "stop", "restart", "inspect", "gc" -> ProcessCli.parse(command, subArgs).map(CliCommand.ProcessCommand::new);
             case "build" -> BuildCli.parse(subArgs).map(CliCommand.Build::new);
             case "git" -> GitCli.parse(subArgs).map(CliCommand.Git::new);
             case "gateway" -> GatewayCli.parse(subArgs).map(CliCommand.Gateway::new);
@@ -264,6 +264,7 @@ public final class Procomp {
               start [service...]                  Start local Service Process(es) (-d|--detach, --timeout <sec>)
               stop [service...]                   Stop Managed Service Process(es) (--all, --kill-conflict)
               restart [service...]                Restart Managed Service Process(es) (-d|--detach, --timeout <sec>)
+              gc [service...] [--json]            Run JVM garbage collection (jcmd GC.run) on running LOCAL/selected JVM(s)
               status [--json]                     Show estate Routing Table, Process ownership, Health, Build, Git, and Gateway
               inspect <service>                   Deep read-only Inspection of a Service's Process, Build Run & Repository (--json)
               logs <service>                      Read raw stdout/stderr logs (-n|--lines <n>, -f|--follow, --err, --path, --build|--git)

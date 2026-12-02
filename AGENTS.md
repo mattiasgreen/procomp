@@ -10,6 +10,7 @@ Architectural and engineering rules for `procomp`. Keep this file short and auth
 
 ## Runtime & Tooling
 
+- **Start new worktrees from `origin/master`:** Before starting work in a new session or worktree, run `git fetch origin` and check whether `HEAD` is behind `origin/master`. If the branch is clean with no local commits ahead, fast-forward/reset it onto `origin/master` first (local `master` can lag behind merged PRs).
 - **Pure Zero-Dependency Java 25 LTS Runtime (JEP 458):** Keep `src/` 100% JDK 25 standard library only (`record`, `sealed interface`, `ProcessHandle`, `ProcessBuilder`, `java.net.http.HttpClient`, `java.nio.file`) with zero `implementation`/`compileOnly` dependencies and zero committed binaries. End users run the CLI directly from source via `java src/procomp/cli/Procomp.java [args...]` (wrapped by `./procomp` and `procomp.cmd`).
 - **Gradle Dev & Verification Toolchain (Inner vs. Outer Loop):** Gradle caching, parallel builds, and configuration cache are enabled in `gradle.properties`. Always verify from fastest to slowest:
   - **Inner loop (during edits):** `gradle lint` (incremental compile, Error Prone + NullAway, Spotless) or `gradle fastCheck` (`lint` + parallel `unitTest` covering Levels 1–2, zero OS processes/ports).

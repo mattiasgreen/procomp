@@ -23,6 +23,7 @@ public record InspectionReport(
     List<String> arguments,
     List<ParentProcess> parentChain,
     Optional<Long> rssBytes,
+    Optional<Long> privateBytes,
     Optional<String> healthEndpoint,
     String healthResponse,
     Path outLogPath,
@@ -52,8 +53,36 @@ public record InspectionReport(
     ) {
         this(
             service, port, desiredRoute, liveGatewayRoute, ownership, provenance, health, pid, uptime,
-            commandLine, arguments, parentChain, rssBytes, healthEndpoint, healthResponse, outLogPath, errLogPath,
-            stale, List.of()
+            commandLine, arguments, parentChain, rssBytes, Optional.empty(), healthEndpoint, healthResponse,
+            outLogPath, errLogPath, stale, List.of()
+        );
+    }
+
+    public InspectionReport(
+        String service,
+        Optional<Integer> port,
+        Optional<String> desiredRoute,
+        Optional<String> liveGatewayRoute,
+        Ownership ownership,
+        Optional<String> provenance,
+        HealthState health,
+        Optional<Long> pid,
+        Optional<Duration> uptime,
+        Optional<String> commandLine,
+        List<String> arguments,
+        List<ParentProcess> parentChain,
+        Optional<Long> rssBytes,
+        Optional<String> healthEndpoint,
+        String healthResponse,
+        Path outLogPath,
+        Path errLogPath,
+        boolean stale,
+        List<DiagnosticCommand> diagnosticCommands
+    ) {
+        this(
+            service, port, desiredRoute, liveGatewayRoute, ownership, provenance, health, pid, uptime,
+            commandLine, arguments, parentChain, rssBytes, Optional.empty(), healthEndpoint, healthResponse,
+            outLogPath, errLogPath, stale, diagnosticCommands
         );
     }
 
@@ -73,6 +102,7 @@ public record InspectionReport(
         arguments = List.copyOf(arguments);
         parentChain = List.copyOf(parentChain);
         Objects.requireNonNull(rssBytes, "rssBytes must not be null");
+        Objects.requireNonNull(privateBytes, "privateBytes must not be null");
         Objects.requireNonNull(healthEndpoint, "healthEndpoint must not be null");
         Objects.requireNonNull(healthResponse, "healthResponse must not be null");
         Objects.requireNonNull(outLogPath, "outLogPath must not be null");

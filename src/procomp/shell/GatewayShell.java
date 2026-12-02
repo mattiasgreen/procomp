@@ -10,6 +10,7 @@ import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.WireMockMapping;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthState;
+import procomp.core.process.ProcessMemory;
 import procomp.core.project.GatewayDefinition;
 import procomp.core.project.Project;
 import procomp.core.routing.RoutingTable;
@@ -254,17 +255,17 @@ public final class GatewayShell {
      * {@link StatusShell} and {@link ProcessShell#inspect} read the Routing Table only once.
      */
     Result<GatewayStatusReport, DomainError> status(Project project, RoutingTable routing) {
-        return status(project, routing, lifecycle.snapshotRssBytes());
+        return statusWithMemory(project, routing, lifecycle.snapshotProcessMemory());
     }
 
-    Result<GatewayStatusReport, DomainError> status(
+    Result<GatewayStatusReport, DomainError> statusWithMemory(
         Project project,
         RoutingTable routing,
-        Map<Long, Long> rssSnapshot
+        Map<Long, ProcessMemory> memorySnapshot
     ) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(routing, "routing must not be null");
-        Objects.requireNonNull(rssSnapshot, "rssSnapshot must not be null");
+        Objects.requireNonNull(memorySnapshot, "memorySnapshot must not be null");
 
         Result<GatewayDefinition, DomainError> gwRes = requireGateway(project);
         if (gwRes instanceof Result.Err<GatewayDefinition, DomainError>(DomainError err)) {
@@ -293,14 +294,15 @@ public final class GatewayShell {
             return Result.err(err);
         }
         GatewayDriftReport drift = ((Result.Ok<GatewayDriftReport, DomainError>) driftRes).value();
-        Optional<Long> rssBytes = lifecycle.resolveRssBytes(discovery, rssSnapshot);
+        ProcessMemory memory = lifecycle.resolveProcessMemory(discovery, memorySnapshot);
         return Result.ok(new GatewayStatusReport(
             project.name(),
             gateway,
             discovery,
             discovery.uptime(clock.now()),
             drift,
-            rssBytes
+            memory.rssBytes(),
+            memory.privateBytes()
         ));
     }
 
@@ -700,7 +702,8 @@ public final class GatewayShell {
         DiscoveryResult discovery,
         Optional<Duration> uptime,
         GatewayDriftReport drift,
-        Optional<Long> rssBytes
+        Optional<Long> rssBytes,
+        Optional<Long> privateBytes
     ) {
         public GatewayStatusReport(
             String projectName,
@@ -709,7 +712,18 @@ public final class GatewayShell {
             Optional<Duration> uptime,
             GatewayDriftReport drift
         ) {
-            this(projectName, gateway, discovery, uptime, drift, Optional.empty());
+            this(projectName, gateway, discovery, uptime, drift, Optional.empty(), Optional.empty());
+        }
+
+        public GatewayStatusReport(
+            String projectName,
+            GatewayDefinition gateway,
+            DiscoveryResult discovery,
+            Optional<Duration> uptime,
+            GatewayDriftReport drift,
+            Optional<Long> rssBytes
+        ) {
+            this(projectName, gateway, discovery, uptime, drift, rssBytes, Optional.empty());
         }
 
         public GatewayStatusReport {
@@ -721,6 +735,7 @@ public final class GatewayShell {
             Objects.requireNonNull(uptime, "uptime must not be null");
             Objects.requireNonNull(drift, "drift must not be null");
             Objects.requireNonNull(rssBytes, "rssBytes must not be null");
+            Objects.requireNonNull(privateBytes, "privateBytes must not be null");
         }
     }
 

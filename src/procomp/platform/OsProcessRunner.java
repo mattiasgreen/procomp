@@ -3,13 +3,18 @@ package procomp.platform;
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.common.Unit;
+import procomp.core.process.HostMemory;
 import procomp.core.process.LogRotation;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.ParentProcess;
+import procomp.core.process.ProcessMemory;
 import procomp.shell.ports.ProcessRunner;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -19,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -248,7 +254,7 @@ public final class OsProcessRunner implements ProcessRunner {
         List<String> cmd = isWindows
             ? List.of("tasklist", "/FO", "CSV", "/NH")
             : List.of("ps", "-eo", "pid=,rss=");
-        Optional<String> out = runCommandQuiet(cmd);
+        Optional<String> out = runCommandQuiet(cmd, RSS_COMMAND_TIMEOUT_SECONDS);
         if (out.isEmpty()) {
             return Map.of();
         }
@@ -257,7 +263,204 @@ public final class OsProcessRunner implements ProcessRunner {
             : OsRssParser.parsePosixPsRss(out.get());
     }
 
-    private static Optional<String> runCommandQuiet(List<String> command) {
+    @Override
+    public Map<Long, ProcessMemory> snapshotProcessMemory() {
+        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (osName.contains("win")) {
+            List<String> psCmd = List.of(
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-Process | ForEach-Object { '{0},{1},{2}' -f $_.Id, $_.WorkingSet64, $_.PrivateMemorySize64 }"
+            );
+            Optional<String> psOut = runCommandQuiet(psCmd, RSS_COMMAND_TIMEOUT_SECONDS);
+            if (psOut.isPresent()) {
+                Map<Long, ProcessMemory> parsed = OsRssParser.parseWindowsPowerShellMemory(psOut.get());
+                if (!parsed.isEmpty()) {
+                    return parsed;
+                }
+            }
+            return ProcessRunner.super.snapshotProcessMemory();
+        }
+        if (osName.contains("linux")) {
+            Map<Long, Long> rssMap = snapshotRssBytes();
+            if (rssMap.isEmpty()) {
+                return Map.of();
+            }
+            Map<Long, ProcessMemory> result = new LinkedHashMap<>(rssMap.size());
+            for (Map.Entry<Long, Long> entry : rssMap.entrySet()) {
+                long pid = entry.getKey();
+                long rss = entry.getValue();
+                Optional<Long> priv = readLinuxPrivateBytes(pid);
+                result.put(pid, new ProcessMemory(Optional.of(rss), priv));
+            }
+            return Collections.unmodifiableMap(result);
+        }
+        return ProcessRunner.super.snapshotProcessMemory();
+    }
+
+    private static Optional<Long> readLinuxPrivateBytes(long pid) {
+        Path statusPath = Path.of("/proc", Long.toString(pid), "status");
+        try {
+            if (!Files.isReadable(statusPath)) {
+                return Optional.empty();
+            }
+            String content = Files.readString(statusPath, StandardCharsets.UTF_8);
+            return OsRssParser.parseLinuxProcStatus(content).privateBytes();
+        } catch (IOException | SecurityException ignored) {
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public Optional<HostMemory> snapshotHostMemory() {
+        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (osName.contains("linux")) {
+            Path meminfo = Path.of("/proc/meminfo");
+            try {
+                if (Files.isReadable(meminfo)) {
+                    Optional<HostMemory> parsed = OsRssParser.parseLinuxMeminfo(Files.readString(meminfo, StandardCharsets.UTF_8));
+                    if (parsed.isPresent()) {
+                        return parsed;
+                    }
+                }
+            } catch (IOException | SecurityException ignored) {
+                // Fall back to OperatingSystemMXBean below.
+            }
+        }
+
+        OperatingSystemMXBean bean = ManagementFactory.getOperatingSystemMXBean();
+        if (bean instanceof com.sun.management.OperatingSystemMXBean sunOs) {
+            long totalPhys = sunOs.getTotalMemorySize();
+            if (totalPhys <= 0L) {
+                return Optional.empty();
+            }
+            long freePhys = sunOs.getFreeMemorySize();
+            Optional<Long> availPhys = freePhys >= 0L ? Optional.of(freePhys) : Optional.empty();
+            if (osName.contains("win")) {
+                // On Windows HotSpot, TotalSwapSpaceSize/FreeSwapSpaceSize report MEMORYSTATUSEX
+                // ullTotalPageFile (Commit Limit) and ullAvailPageFile (Commit Available).
+                long commitLimit = sunOs.getTotalSwapSpaceSize();
+                long commitAvail = sunOs.getFreeSwapSpaceSize();
+                Optional<Long> limitOpt = commitLimit > 0L ? Optional.of(commitLimit) : Optional.empty();
+                Optional<Long> committedOpt = (commitLimit > 0L && commitAvail >= 0L)
+                    ? Optional.of(Math.max(0L, commitLimit - commitAvail))
+                    : Optional.empty();
+                return Optional.of(new HostMemory(totalPhys, availPhys, limitOpt, committedOpt));
+            }
+            return Optional.of(new HostMemory(totalPhys, availPhys, Optional.empty(), Optional.empty()));
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<Long> currentPid() {
+        return Optional.of(ProcessHandle.current().pid());
+    }
+
+    @Override
+    public Result<String, DomainError> runJvmGc(long pid, Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout must not be null");
+        if (pid <= 0) {
+            return Result.err(DomainError.of(
+                "JVM_GC_INVALID_PID",
+                "PID must be positive: " + pid,
+                Map.of("pid", Long.toString(pid))
+            ));
+        }
+        if (pid == ProcessHandle.current().pid()) {
+            System.gc();
+            return Result.ok("System.gc() requested");
+        }
+        String jcmdExe = resolveJcmdExecutable();
+        List<String> cmd = List.of(jcmdExe, Long.toString(pid), "GC.run");
+        long timeoutSeconds = Math.max(1L, timeout.toSeconds());
+        Process process = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            process = pb.start();
+            Process proc = process;
+            CompletableFuture<byte[]> outputFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return proc.getInputStream().readAllBytes();
+                } catch (IOException ignored) {
+                    return new byte[0];
+                }
+            });
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                return Result.err(DomainError.of(
+                    "JVM_GC_TIMEOUT",
+                    "Timed out waiting for 'jcmd " + pid + " GC.run' after " + timeoutSeconds + "s",
+                    Map.of("pid", Long.toString(pid))
+                ));
+            }
+            byte[] bytes = outputFuture.get(1, TimeUnit.SECONDS);
+            String out = new String(bytes, StandardCharsets.UTF_8).trim();
+            if (process.exitValue() != 0) {
+                return Result.err(DomainError.of(
+                    "JVM_GC_FAILED",
+                    out.isEmpty() ? "jcmd exited with code " + process.exitValue() : out,
+                    Map.of("pid", Long.toString(pid), "exitCode", Integer.toString(process.exitValue()))
+                ));
+            }
+            return Result.ok(out.isEmpty() ? "GC.run completed" : out);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return Result.err(DomainError.of(
+                "JVM_GC_INTERRUPTED",
+                "Interrupted while running jcmd GC.run for PID " + pid,
+                Map.of("pid", Long.toString(pid))
+            ));
+        } catch (IOException e) {
+            return Result.err(DomainError.of(
+                "JVM_GC_UNAVAILABLE",
+                "Failed to launch '" + jcmdExe + "': " + e.getMessage(),
+                Map.of("pid", Long.toString(pid), "executable", jcmdExe)
+            ));
+        } catch (ExecutionException | TimeoutException e) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return Result.err(DomainError.of(
+                "JVM_GC_FAILED",
+                "Failed reading jcmd output for PID " + pid + ": " + e.getMessage(),
+                Map.of("pid", Long.toString(pid))
+            ));
+        }
+    }
+
+    private static String resolveJcmdExecutable() {
+        boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        String jcmdName = isWindows ? "jcmd.exe" : "jcmd";
+        Optional<String> currentJava = ProcessHandle.current().info().command();
+        if (currentJava.isPresent()) {
+            Path javaPath = Path.of(currentJava.get()).toAbsolutePath().normalize();
+            Path parent = javaPath.getParent();
+            if (parent != null) {
+                Path sibling = parent.resolve(jcmdName);
+                if (Files.isRegularFile(sibling)) {
+                    return sibling.toString();
+                }
+            }
+        }
+        String javaHome = System.getenv("JAVA_HOME");
+        if (javaHome != null && !javaHome.isBlank()) {
+            Path fromHome = Path.of(javaHome, "bin", jcmdName);
+            if (Files.isRegularFile(fromHome)) {
+                return fromHome.toString();
+            }
+        }
+        return jcmdName;
+    }
+
+    private static Optional<String> runCommandQuiet(List<String> command, long timeoutSeconds) {
         Process process = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(command);
@@ -271,7 +474,7 @@ public final class OsProcessRunner implements ProcessRunner {
                     return new byte[0];
                 }
             });
-            boolean finished = process.waitFor(RSS_COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
                 return Optional.empty();

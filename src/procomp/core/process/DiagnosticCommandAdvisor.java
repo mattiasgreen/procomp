@@ -47,7 +47,8 @@ public final class DiagnosticCommandAdvisor {
         );
     }
 
-    private static boolean isJvmProcess(ObservedProcess proc) {
+    public static boolean isJvmProcess(ObservedProcess proc) {
+        Objects.requireNonNull(proc, "proc must not be null");
         Optional<String> baseName = DiscoveryEngine.extractExecutableBaseName(proc.executable(), proc.commandLine());
         return baseName.isPresent() && JVM_EXECUTABLES.contains(baseName.get().toLowerCase(Locale.ROOT));
     }
