@@ -106,6 +106,9 @@ public final class BatchApiRouterTest {
         Assert.assertEquals(200, localResp.statusCode(), "status 200");
         JsonValue.JsonObject localRoot = (JsonValue.JsonObject) Assert.assertOk(Json.parse(localResp.body()), "parse local status");
         Assert.assertEquals("local", ((JsonValue.JsonString) localRoot.get("scope").orElseThrow()).value(), "scope=local");
+        JsonValue.JsonObject buildInfo = (JsonValue.JsonObject) localRoot.get("buildInfo").orElseThrow();
+        Assert.assertFalse(((JsonValue.JsonString) buildInfo.get("commit").orElseThrow()).value().isBlank(), "buildInfo.commit present");
+        Assert.assertTrue(buildInfo.get("buildTime").isPresent(), "buildInfo.buildTime key present");
         JsonValue.JsonObject data = (JsonValue.JsonObject) localRoot.get("data").orElseThrow();
         JsonValue.JsonArray services = (JsonValue.JsonArray) data.get("services").orElseThrow();
         Assert.assertEquals(1, services.elements().size(), "only 1 LOCAL service returned");

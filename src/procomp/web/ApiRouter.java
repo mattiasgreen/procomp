@@ -18,6 +18,7 @@ import procomp.core.project.Project;
 import procomp.core.project.ServiceDefinition;
 import procomp.core.routing.Route;
 import procomp.core.routing.RoutingTable;
+import procomp.shell.BuildInfo;
 import procomp.shell.BuildShell;
 import procomp.shell.BuildShell.BuildRequest;
 import procomp.shell.BuildShell.CancelResult;
@@ -579,10 +580,18 @@ public final class ApiRouter {
         envelope.put("data", DomainJson.estateStatus(estate));
         envelope.put("scope", Json.str(scope.name().toLowerCase(Locale.ROOT)));
         envelope.put("activeOperations", activeOperationsJson(project.name()));
+        envelope.put("buildInfo", buildInfoJson(BuildInfo.current()));
         envelope.put("profiles", DomainJson.profilesArray(profiles));
         envelope.put("configPath", Json.str(loaded.configPath().toString()));
         envelope.put("cliCommand", Json.str(cliCommand));
         return ApiResponse.json(200, Json.obj(envelope));
+    }
+
+    private static JsonValue buildInfoJson(BuildInfo info) {
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("commit", Json.str(info.commit()));
+        obj.put("buildTime", info.buildTime().<JsonValue>map(Json::str).orElse(Json.nil()));
+        return Json.obj(obj);
     }
 
     private ApiResponse handleOperations() {
