@@ -14,13 +14,13 @@ Summary: 0 started, 1 reused.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     STALE
-broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       no
-orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       no
-pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  5s      142 MB  no
-notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       no
+SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       -        no
+orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       -        no
+pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  5s      142 MB  -        no
+notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       -        no
 Gateway: port 18080, NONE, STOPPED, OFFLINE
-Total RSS: 142 MB (1 service)
+Memory: 142 MB RSS (1 service)
 ```
 
 ## Step 2: procomp stop spares Unmanaged Processes (never kill what you do not own)
@@ -33,13 +33,13 @@ Summary: 0 stopped, 1 Unmanaged spared.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     STALE
-broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       no
-orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       no
-pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  10s     142 MB  no
-notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       no
+SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       -        no
+orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       -        no
+pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  10s     142 MB  -        no
+notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       -        no
 Gateway: port 18080, NONE, STOPPED, OFFLINE
-Total RSS: 142 MB (1 service)
+Memory: 142 MB RSS (1 service)
 ```
 
 ## Step 3: A foreign port Conflict fails fast on start and inspect reveals the occupying process
@@ -60,6 +60,7 @@ PID:             10001
 Uptime:          5s
 Stale:           no
 RSS:             24 MB
+Private Bytes:   -
 Command Line:    python3 -m http.server 18101
 Arguments:       -m http.server 18101
 Parent Chain:
