@@ -1205,6 +1205,34 @@ final class WebUiPlaywrightE2ETest {
         }
     }
 
+    @Test
+    void topLeftHeaderDisplaysBuildCommitAndTimestampFromStatusBuildInfo() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String patched = upstream.text().replaceFirst(
+                        "\"buildInfo\":\\{[^}]*\\}",
+                        "\"buildInfo\":{\"commit\":\"8c3ffc7-dirty\",\"buildTime\":\"2026-12-01T10:25:00Z\"}"
+                    );
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(patched));
+                });
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                Locator buildInfo = page.locator("#build-info");
+                assertThat(buildInfo).isVisible();
+                assertThat(buildInfo).hasText(java.util.regex.Pattern.compile("^8c3ffc7-dirty · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$"));
+                assertThat(buildInfo).hasAttribute("title", "Build commit: 8c3ffc7-dirty (2026-12-01T10:25:00Z)");
+
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
     private void clickHealthMenuAction(Locator row, String actionName) {
         row.locator("button[data-pill='health']").click();
         page.locator("#pill-action-menu")

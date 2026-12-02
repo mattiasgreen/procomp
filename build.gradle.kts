@@ -2,6 +2,9 @@ import java.util.Locale
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
 plugins {
     java
     `maven-publish`
@@ -69,6 +72,37 @@ tasks.named<JavaCompile>("compileTestJava") {
 val testSourceSet = sourceSets.test.get()
 
 val webAssetsDir = layout.projectDirectory.dir("web")
+val buildInfoDir = layout.buildDirectory.dir("generated/build-info")
+
+val generateBuildInfo by tasks.registering {
+    group = "build"
+    description = "Generates META-INF/procomp-build-info.properties with git commit hash and UTC build timestamp."
+    val repoDir = layout.projectDirectory.asFile
+    val outputDir = buildInfoDir
+    outputs.dir(outputDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        fun runGit(vararg args: String): String? = try {
+            val proc = ProcessBuilder(listOf("git") + args)
+                .directory(repoDir)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+            if (proc.waitFor() == 0) out else null
+        } catch (_: Exception) {
+            null
+        }
+
+        val shortHash = runGit("rev-parse", "--short", "HEAD")?.takeIf { it.isNotEmpty() } ?: "unknown"
+        val isDirty = runGit("status", "--porcelain")?.isNotEmpty() == true
+        val commit = if (isDirty && shortHash != "unknown") "$shortHash-dirty" else shortHash
+        val buildTime = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+
+        val propsFile = outputDir.get().file("META-INF/procomp-build-info.properties").asFile
+        propsFile.parentFile.mkdirs()
+        propsFile.writeText("commit=$commit\nbuildTime=$buildTime\n", Charsets.UTF_8)
+    }
+}
 
 tasks.jar {
     archiveFileName.set("procomp.jar")
@@ -78,6 +112,7 @@ tasks.jar {
     from(webAssetsDir) {
         into("web")
     }
+    from(generateBuildInfo)
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }

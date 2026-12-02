@@ -51,6 +51,7 @@ const state = {
   estate: null,
   profiles: [],
   configPath: '',
+  buildInfo: null,
   gatewayAutoReconcile: true,
   autoRefresh: true,
   refreshIntervalMs: DEFAULT_POLL_INTERVAL_MS,
@@ -135,6 +136,7 @@ const state = {
 
 const dom = {
   appShell: document.getElementById('app-shell'),
+  buildInfo: document.getElementById('build-info'),
   projectName: document.getElementById('project-name'),
   configPath: document.getElementById('config-path'),
   navTabServices: document.getElementById('nav-tab-services'),
@@ -610,12 +612,41 @@ function updatePollIndicator(mode, labelText) {
 
 /* ---------- Rendering: Header, Gateway, Profiles, Services ---------- */
 
+function formatBuildTimestamp(isoString) {
+  if (!isoString) {
+    return '';
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return String(isoString);
+  }
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function renderHeader() {
   const project = state.estate?.project || 'Project';
   dom.projectName.textContent = project;
   document.title = `${project} — procomp`;
   dom.configPath.textContent = state.configPath || '';
   dom.configPath.title = state.configPath || '';
+
+  if (dom.buildInfo) {
+    const commit = state.buildInfo?.commit || '';
+    const buildTime = state.buildInfo?.buildTime || '';
+    if (commit) {
+      const formattedTime = formatBuildTimestamp(buildTime);
+      dom.buildInfo.textContent = formattedTime ? `${commit} · ${formattedTime}` : commit;
+      dom.buildInfo.title = buildTime
+        ? `Build commit: ${commit} (${buildTime})`
+        : `Build commit: ${commit}`;
+      dom.buildInfo.hidden = false;
+    } else {
+      dom.buildInfo.textContent = '';
+      dom.buildInfo.title = '';
+      dom.buildInfo.hidden = true;
+    }
+  }
 }
 
 function renderGitHooks() {
@@ -1304,6 +1335,7 @@ async function refreshStatus({ explicit = false, force = false } = {}) {
     state.estate = payload.data;
     state.profiles = payload.profiles || [];
     state.configPath = payload.configPath || '';
+    state.buildInfo = payload.buildInfo || null;
     const activeOps = payload.activeOperations || {};
     state.activeOperations.builds = new Set(Array.isArray(activeOps.builds) ? activeOps.builds : []);
     state.activeOperations.git = new Set(Array.isArray(activeOps.git) ? activeOps.git : []);

@@ -401,6 +401,31 @@ public final class StatusShellTest {
         Assert.assertEquals(Optional.of(480L * mb), running.totalRssBytes(), "total RSS sums all running services + gateway");
     }
 
+    public static void testStatusIgnoresLingeringOsPortBindingWhenPidIsDeadAndPortNotAcceptingConnections() {
+        Path root = Path.of("C:/work/lingering-port").toAbsolutePath().normalize();
+        Project project = loadRichProject(root, "secret");
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-12-01T10:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        var portScanner = new FakePortScanner()
+            .bindLingeringDeadListener(9001, 44444L) // dead PID not in processRunner & TCP connect fails
+            .bind(9002, 55555L);                     // uninspectable PID, but TCP connect succeeds -> real CONFLICT
+        var httpClient = new FakeHttpClient();
+        var projectFiles = new FakeProjectFiles();
+
+        StatusShell statusShell = new StatusShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock);
+        StatusShell.EstateStatus status = Assert.assertOk(statusShell.status(project), "status succeeds");
+
+        StatusShell.ServiceStatusRow orders = status.services().stream()
+            .filter(r -> r.service().equals("orders")).findFirst().orElseThrow();
+        Assert.assertEquals(Ownership.NONE, orders.ownership(), "lingering dead-PID socket ignored -> NONE");
+        Assert.assertEquals(HealthState.STOPPED, orders.health(), "lingering dead-PID socket ignored -> STOPPED");
+
+        StatusShell.ServiceStatusRow billing = status.services().stream()
+            .filter(r -> r.service().equals("billing")).findFirst().orElseThrow();
+        Assert.assertEquals(Ownership.CONFLICT, billing.ownership(), "live accepting port still reports CONFLICT");
+    }
+
     private static Project loadRichProject(Path root, String secret) {
         var configSource = new InMemoryConfigSource(root)
             .withEnv("ESTATE_SECRET", secret)

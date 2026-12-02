@@ -279,7 +279,21 @@ final class ProcessLifecycle {
                     }
                     observed = ((Result.Ok<Optional<ObservedProcess>, DomainError>) snapRes).value();
                 }
-                healthCheck = checkHealth(target, true);
+                // On Windows, netstat can briefly report a LISTENING socket for a just-terminated PID
+                // after the process is dead and its managed record has been removed. If the PID is
+                // no longer alive AND the port is not accepting TCP connections, treat it as a lingering dead socket.
+                if (listener.pid().isPresent()
+                    && observed.isEmpty()
+                    && !portScanner.isTcpListening(port, Duration.ofMillis(100))) {
+                    observer.diagnostic(
+                        DiagnosticCategory.DISCOVERY,
+                        target.name() + ": port " + port + " listener PID " + listener.pid().get()
+                            + " is no longer alive and port is not accepting connections — ignoring lingering dead-PID OS socket"
+                    );
+                    portBinding = Optional.empty();
+                } else {
+                    healthCheck = checkHealth(target, true);
+                }
             } else {
                 observer.diagnostic(
                     DiagnosticCategory.DISCOVERY,
