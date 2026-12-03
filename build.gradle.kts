@@ -159,7 +159,8 @@ tasks.test {
 }
 
 spotless {
-    lineEndings = com.diffplug.spotless.LineEnding.UNIX
+    // .gitattributes enforces LF on commit; preserve working-tree line endings so Windows worktrees pass spotlessCheck.
+    lineEndings = com.diffplug.spotless.LineEnding.PRESERVE
     java {
         target("src/**/*.java", "test/**/*.java", "gradle-test/**/*.java", "e2e/*/src/**/*.java")
         trimTrailingWhitespace()

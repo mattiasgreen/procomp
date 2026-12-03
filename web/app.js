@@ -62,7 +62,7 @@ const state = {
     localOnly: false,
   },
   selectedServices: new Set(),
-  pendingCells: new Map(),
+  inFlightCells: new Map(),
   activeOperations: {
     builds: new Set(),
     git: new Set(),
@@ -81,9 +81,6 @@ const state = {
   cliHistorySeq: 0,
   gitHooksCollapsed: false,
   pollErrorActive: false,
-  pendingRoutes: new Set(),
-  pendingStops: new Set(),
-  pendingProfiles: new Set(),
   drawer: {
     open: false,
     service: null,
@@ -1140,7 +1137,7 @@ function renderServices() {
     routeToggle.setAttribute('role', 'group');
     routeToggle.setAttribute('aria-label', `Route for ${row.service}`);
 
-    const routePending = state.pendingRoutes.has(row.service) || isCellPending(row.service, 'route');
+    const routePending = isCellBusy(row, 'route');
     const btnLocal = el('button', `seg-btn route-local${row.route === 'LOCAL' ? ' active' : ''}`, 'LOCAL');
     btnLocal.type = 'button';
     btnLocal.disabled = routePending;
@@ -1181,13 +1178,7 @@ function renderServices() {
     // HEALTH (+ inline STALE tag) — clickable pill opens Process actions popover
     const tdHealth = el('td');
     const healthWrap = el('div', 'health-cell-wrap');
-    const healthSpinning =
-      isCellPending(row.service, 'health') ||
-      state.pendingStops.has(row.service) ||
-      isServiceStarting(row.service, row) ||
-      state.activeOperations.processes.has(row.service) ||
-      row.health === 'STARTING' ||
-      row.health === 'STOPPING';
+    const healthSpinning = isCellBusy(row, 'health');
     const healthBtn = el('button', `badge badge-clickable badge-pill-trigger ${healthBadgeClass(row.health)}`);
     healthBtn.type = 'button';
     healthBtn.dataset.service = row.service;
@@ -1218,7 +1209,7 @@ function renderServices() {
     const buildRunState = row.buildRun?.displayState || 'NO_BUILDER';
     const buildQueued = buildRunState !== 'RUNNING' && state.activeOperations.builds.has(row.service);
     const buildDisplayLabel = buildQueued ? 'QUEUED' : buildRunState;
-    const buildSpinning = isCellPending(row.service, 'build') || buildRunState === 'RUNNING' || buildQueued;
+    const buildSpinning = isCellBusy(row, 'build');
     if (buildRunState !== 'NO_BUILDER') {
       const buildBtn = el('button', `badge badge-clickable badge-pill-trigger ${buildBadgeClass(buildDisplayLabel)}`);
       buildBtn.type = 'button';
@@ -1251,7 +1242,7 @@ function renderServices() {
     } else {
       const gitQueued = git.latestRun?.status !== 'RUNNING' && state.activeOperations.git.has(git.repository);
       const gitLabel = gitQueued ? 'QUEUED' : (git.compact || git.state || 'NO_REPO');
-      const gitSpinning = isCellPending(row.service, 'git') || git.latestRun?.status === 'RUNNING' || gitQueued;
+      const gitSpinning = isCellBusy(row, 'git');
       const gitBadgeCls = gitQueued ? 'badge-starting' : gitBadgeClass(git);
       const gitBtn = el('button', `badge badge-clickable badge-pill-trigger ${gitBadgeCls}`);
       gitBtn.type = 'button';
@@ -1713,22 +1704,20 @@ async function runAction(
 }
 
 function handleRouteToggle(serviceName, targetRoute, toggleGroup) {
-  state.pendingRoutes.add(serviceName);
-  return runAction(toggleGroup.querySelectorAll('button'), () => updateRoutes([serviceName], targetRoute), {
-    onSettled: () => state.pendingRoutes.delete(serviceName),
-    autoReconcile: true,
-    activity: {
-      title: 'Updating Route',
-      target: serviceName,
-      message: `Setting Route to ${targetRoute}…`,
-    },
-  });
+  return withCellsInFlight([serviceName], 'route', () =>
+    runAction(toggleGroup.querySelectorAll('button'), () => updateRoutes([serviceName], targetRoute), {
+      autoReconcile: true,
+      activity: {
+        title: 'Updating Route',
+        target: serviceName,
+        message: `Setting Route to ${targetRoute}…`,
+      },
+    }),
+  );
 }
 
 function handleUseProfile(profileName, btn) {
-  state.pendingProfiles.add(profileName);
   return runAction([btn], () => useProfile(profileName), {
-    onSettled: () => state.pendingProfiles.delete(profileName),
     autoReconcile: true,
     activity: {
       title: 'Applying Profile',
@@ -1872,22 +1861,16 @@ function runStreamingLifecycle(prefix, services, emptyLabel, initialMessage, str
 }
 
 function handleStopServices(services = [], triggerBtn = null) {
-  for (const s of services) {
-    state.pendingStops.add(s);
-  }
   const isBulk = services.length === 0;
-  return runAction([triggerBtn], () => stopServices(services, { all: false, killConflict: false }), {
-    onSettled: () => {
-      for (const s of services) {
-        state.pendingStops.delete(s);
-      }
-    },
-    activity: {
-      title: 'Stopping Processes',
-      target: isBulk ? 'Managed' : services.join(', '),
-      message: isBulk ? 'Stopping Managed Processes…' : 'Stopping Process…',
-    },
-  });
+  return withCellsInFlight(services, 'health', () =>
+    runAction([triggerBtn], () => stopServices(services, { all: false, killConflict: false }), {
+      activity: {
+        title: 'Stopping Processes',
+        target: isBulk ? 'Managed' : services.join(', '),
+        message: isBulk ? 'Stopping Managed Processes…' : 'Stopping Process…',
+      },
+    }),
+  );
 }
 
 /* ---------- Top-Level Views: Services & Fullscreen Logs ---------- */
@@ -2698,7 +2681,7 @@ function openPillMenu(kind, row, anchorEl) {
   if (kind === 'health') {
     dom.pillActionMenu.append(el('div', 'pill-menu-header mono', `Process · ${row.service}`));
     const starting = isServiceStarting(row.service);
-    const isStopping = row.health === 'STOPPING' || state.pendingStops.has(row.service);
+    const isStopping = row.health === 'STOPPING' || (isCellInFlight(row.service, 'health') && !starting);
     addPillMenuItem(starting ? 'Starting…' : 'Start', {
       disabled: starting || isStopping,
       action: 'start',
@@ -3095,25 +3078,29 @@ async function handleGitSwitchExecute(useDefault) {
 }
 
 function handleBuildService(serviceName, force, button) {
-  return runAction([button], () => buildService(serviceName, { force }), {
-    activity: {
-      buildService: serviceName,
-      title: 'Building Services',
-      target: serviceName,
-      message: force ? 'Starting forced Build Run…' : 'Starting Build Run…',
-    },
-  });
+  return withCellsInFlight([serviceName], 'build', () =>
+    runAction([button], () => buildService(serviceName, { force }), {
+      activity: {
+        buildService: serviceName,
+        title: 'Building Services',
+        target: serviceName,
+        message: force ? 'Starting forced Build Run…' : 'Starting Build Run…',
+      },
+    }),
+  );
 }
 
 function handleCancelBuild(serviceName, button) {
-  return runAction([button], () => cancelBuild(serviceName), {
-    activity: {
-      buildService: serviceName,
-      title: 'Canceling Build',
-      target: serviceName,
-      message: 'Canceling Build Run…',
-    },
-  });
+  return withCellsInFlight([serviceName], 'build', () =>
+    runAction([button], () => cancelBuild(serviceName), {
+      activity: {
+        buildService: serviceName,
+        title: 'Canceling Build',
+        target: serviceName,
+        message: 'Canceling Build Run…',
+      },
+    }),
+  );
 }
 
 function startActiveLogStream() {
@@ -3657,37 +3644,80 @@ function handleGlobalKeydown(event) {
   }
 }
 
-function isCellPending(serviceName, kind) {
-  const set = state.pendingCells.get(serviceName);
-  return Boolean(set && set.has(kind));
+function cellKey(serviceName, kind) {
+  return `${serviceName}\0${kind}`;
 }
 
-function markCellsPending(serviceNames, kind) {
+function isCellInFlight(serviceName, kind) {
+  return (state.inFlightCells.get(cellKey(serviceName, kind)) || 0) > 0;
+}
+
+function beginCellsInFlight(serviceNames, kind) {
   for (const name of serviceNames) {
-    let set = state.pendingCells.get(name);
-    if (!set) {
-      set = new Set();
-      state.pendingCells.set(name, set);
-    }
-    set.add(kind);
+    const key = cellKey(name, kind);
+    state.inFlightCells.set(key, (state.inFlightCells.get(key) || 0) + 1);
   }
   if (state.estate) {
     renderServices();
   }
 }
 
-function clearCellsPending(serviceNames, kind) {
+function endCellsInFlight(serviceNames, kind) {
   for (const name of serviceNames) {
-    const set = state.pendingCells.get(name);
-    if (set) {
-      set.delete(kind);
-      if (set.size === 0) {
-        state.pendingCells.delete(name);
+    const key = cellKey(name, kind);
+    const next = (state.inFlightCells.get(key) || 0) - 1;
+    if (next <= 0) {
+      state.inFlightCells.delete(key);
+    } else {
+      state.inFlightCells.set(key, next);
+    }
+  }
+  if (state.estate) {
+    renderServices();
+  }
+}
+
+async function withCellsInFlight(serviceNames, kind, actionFn) {
+  beginCellsInFlight(serviceNames, kind);
+  try {
+    return await actionFn();
+  } finally {
+    endCellsInFlight(serviceNames, kind);
+  }
+}
+
+/**
+ * Single source of truth for whether a table cell displays a spinner:
+ * derives from server-reported transitional domain state (identical for CLI and UI actions)
+ * plus client-side HTTP request-acknowledgement latency (`inFlightCells`).
+ */
+function isCellBusy(row, kind) {
+  if (isCellInFlight(row.service, kind)) {
+    return true;
+  }
+  switch (kind) {
+    case 'route':
+      return false;
+    case 'health':
+      return (
+        row.health === 'STARTING' ||
+        row.health === 'STOPPING' ||
+        state.activeOperations.processes.has(row.service) ||
+        isServiceStarting(row.service, row)
+      );
+    case 'build': {
+      const buildRunState = row.buildRun?.displayState || 'NO_BUILDER';
+      return buildRunState === 'RUNNING' || state.activeOperations.builds.has(row.service);
+    }
+    case 'git': {
+      const git = row.git;
+      if (!git) {
+        return false;
       }
+      return git.latestRun?.status === 'RUNNING' || state.activeOperations.git.has(git.repository);
     }
-  }
-  if (state.estate) {
-    renderServices();
+    default:
+      return false;
   }
 }
 
@@ -3868,7 +3898,7 @@ async function handleBulkGitOp(op, button) {
     return;
   }
 
-  markCellsPending(serviceTargets, 'git');
+  beginCellsInFlight(serviceTargets, 'git');
   try {
     const fn = op === 'fetch' ? gitFetch : gitPull;
     await runAction([button], () => fn(explicitTargets, { all: allFlag, async: true }), {
@@ -3879,7 +3909,7 @@ async function handleBulkGitOp(op, button) {
       },
     });
   } finally {
-    clearCellsPending(serviceTargets, 'git');
+    endCellsInFlight(serviceTargets, 'git');
   }
 }
 
@@ -3908,7 +3938,7 @@ async function handleBulkBuild(button) {
     return;
   }
 
-  markCellsPending(buildable, 'build');
+  beginCellsInFlight(buildable, 'build');
   try {
     await runAction([button], () => buildServices(explicitTargets, { all: allFlag }), {
       activity: {
@@ -3918,7 +3948,7 @@ async function handleBulkBuild(button) {
       },
     });
   } finally {
-    clearCellsPending(buildable, 'build');
+    endCellsInFlight(buildable, 'build');
   }
 }
 
@@ -3944,7 +3974,7 @@ async function handleBulkStart() {
     return;
   }
 
-  markCellsPending(scope.services, 'health');
+  beginCellsInFlight(scope.services, 'health');
   try {
     if (allFlag) {
       await handleStartServices([], { all: true, targetServices: scope.services });
@@ -3952,7 +3982,7 @@ async function handleBulkStart() {
       await handleStartServices(explicitTargets, { targetServices: scope.services });
     }
   } finally {
-    clearCellsPending(scope.services, 'health');
+    endCellsInFlight(scope.services, 'health');
   }
 }
 
@@ -3979,11 +4009,11 @@ async function handleBulkRestart() {
     return;
   }
 
-  markCellsPending(managedTargets, 'health');
+  beginCellsInFlight(managedTargets, 'health');
   try {
     await handleRestartServices(explicitTargets, { targetServices: managedTargets });
   } finally {
-    clearCellsPending(managedTargets, 'health');
+    endCellsInFlight(managedTargets, 'health');
   }
 }
 
@@ -4008,11 +4038,11 @@ async function handleBulkStop(button) {
     return;
   }
 
-  markCellsPending(managedTargets, 'health');
+  beginCellsInFlight(managedTargets, 'health');
   try {
     await handleStopServices(explicitTargets, button);
   } finally {
-    clearCellsPending(managedTargets, 'health');
+    endCellsInFlight(managedTargets, 'health');
   }
 }
 
@@ -4063,7 +4093,7 @@ async function handleBulkRoute(route, button) {
   if (!ok) {
     return;
   }
-  markCellsPending(services, 'route');
+  beginCellsInFlight(services, 'route');
   try {
     await runAction([button], () => updateRoutes(services, route), {
       activity: {
@@ -4076,7 +4106,7 @@ async function handleBulkRoute(route, button) {
       await runAction([], () => reconcileGateway(), { activity: GATEWAY_RECONCILE_ACTIVITY });
     }
   } finally {
-    clearCellsPending(services, 'route');
+    endCellsInFlight(services, 'route');
   }
 }
 

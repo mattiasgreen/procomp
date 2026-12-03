@@ -1233,6 +1233,59 @@ final class WebUiPlaywrightE2ETest {
         }
     }
 
+    @Test
+    void serverDiscoveredTransitionalStatesShowSpinnersWithoutUiAction() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                java.util.concurrent.atomic.AtomicBoolean cliTransitional = new java.util.concurrent.atomic.AtomicBoolean(true);
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text()
+                        .replace("\"displayState\":\"NO_BUILDER\"", "\"displayState\":\"SUCCEEDED\"");
+                    if (cliTransitional.get()) {
+                        // Simulate ad-hoc CLI commands: broker STARTING, orders STOPPING + Git RUNNING, notifications build RUNNING, pricing idle
+                        body = body
+                            .replaceFirst("\"service\":\"broker\"(.*?)\"health\":\"HEALTHY\"", "\"service\":\"broker\"$1\"health\":\"STARTING\"")
+                            .replaceFirst("\"service\":\"orders\"(.*?)\"health\":\"HEALTHY\"", "\"service\":\"orders\"$1\"health\":\"STOPPING\"")
+                            .replaceFirst("\"service\":\"orders\"(.*?)\"git\":null", "\"service\":\"orders\"$1\"git\":{\"repository\":\"orders-repo\",\"state\":\"CLEAN\",\"compact\":\"main\",\"latestRun\":{\"status\":\"RUNNING\",\"operation\":\"fetch\"}}")
+                            .replaceFirst("\"service\":\"notifications\"(.*?)\"displayState\":\"SUCCEEDED\"", "\"service\":\"notifications\"$1\"displayState\":\"RUNNING\"");
+                    } else {
+                        body = body.replaceFirst(
+                            "\"service\":\"orders\"(.*?)\"git\":null",
+                            "\"service\":\"orders\"$1\"git\":{\"repository\":\"orders-repo\",\"state\":\"CLEAN\",\"compact\":\"main\",\"latestRun\":{\"status\":\"SUCCEEDED\",\"operation\":\"fetch\"}}"
+                        );
+                    }
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
+                });
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                // Zero UI actions were clicked — spinners are purely derived from server-discovered transitional states
+                assertThat(serviceRow("broker").locator("button[data-pill='health']")).containsText("STARTING");
+                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='health']")).containsText("STOPPING");
+                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='git'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='build']")).containsText("RUNNING");
+                assertThat(serviceRow("notifications").locator("button[data-pill='build'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator(".cell-spinner")).hasCount(0);
+
+                // Once CLI operations settle, a refresh clears all spinners automatically
+                cliTransitional.set(false);
+                page.locator("#btn-refresh").click();
+                assertThat(serviceRow("broker").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("orders").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("notifications").locator("button[data-pill='build']")).hasText("SUCCEEDED");
+                assertThat(page.locator(".cell-spinner")).hasCount(0);
+
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
     private void clickHealthMenuAction(Locator row, String actionName) {
         row.locator("button[data-pill='health']").click();
         page.locator("#pill-action-menu")
