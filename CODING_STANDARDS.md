@@ -19,3 +19,9 @@ Judgement-call standards enforced during `/code-review` (mechanical import, puri
 - Prefer small domain enums or records over raw status strings whenever the set of values is closed.
 - Keep `shell/ports/` narrow: avoid adding port methods without an active caller in `src/`.
 - Avoid middle-man wrapper types that only forward fields from an inner record without adding domain behavior.
+
+## Web UI State & Spinners
+
+- Derive cell spinners from server-reported domain state (`STARTING`, `STOPPING`, `BuildRun` `RUNNING`/`QUEUED`, `GitRun` `RUNNING`/`QUEUED`, and `activeOperations`) through a single helper (`isCellBusy`) so CLI-initiated and UI-initiated operations render identically after any refresh.
+- Keep client-only pending state strictly to the single reference-counted HTTP request-acknowledgement map (`inFlightCells`). Avoid adding parallel per-action `pending*` Sets or Maps that drift from refreshed server state.
+- Always pass `{ force: true }` on post-action status refreshes so an earlier in-flight poll cannot swallow or overwrite the post-action state.
