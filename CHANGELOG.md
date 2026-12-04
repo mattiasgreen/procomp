@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/mattiasgreen/procomp/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** tune launcher JVM flags, show Private/Host memory, and add Run GC ([3bb50f3](https://github.com/mattiasgreen/procomp/commit/3bb50f3dddc06ffca00be971daae3ff73b75bef8))
+* **memory:** tune launcher JVM flags, show Private/Host memory, and add Run GC ([9547b48](https://github.com/mattiasgreen/procomp/commit/9547b4824b02ff79db4342224cd51610c73b8989))
+* **web-ui:** embed build commit/timestamp in jar header and ignore lingering dead-PID sockets ([b9be5e9](https://github.com/mattiasgreen/procomp/commit/b9be5e9f0c962b52d1de4444b3ea8fac62a2117c))
+* **web-ui:** embed build commit/timestamp in jar header and ignore lingering dead-PID sockets ([78d15ec](https://github.com/mattiasgreen/procomp/commit/78d15ec43df4caa6296186c4d9d338ccb45ee9d4))
+
+
+### Bug Fixes
+
+* **build:** detect newer pre-built Artifact after a failed Build Run ([938f23e](https://github.com/mattiasgreen/procomp/commit/938f23e9460995453b33707c2c691a2635545df7))
+* **build:** detect newer pre-built Artifact after a failed Build Run ([6ad1dce](https://github.com/mattiasgreen/procomp/commit/6ad1dce5a77e4e2ac08bb6f78d84e0cbe4b531a7))
+* **web-ui:** eliminate bulk action spinner/refresh races and add lightweight operations polling ([2729c61](https://github.com/mattiasgreen/procomp/commit/2729c6104f402759aaac10c994bc68d72acb4df8))
+* **web-ui:** eliminate bulk action spinner/refresh races and add lightweight operations polling ([8c3ffc7](https://github.com/mattiasgreen/procomp/commit/8c3ffc78a2fcfc490681c78b80f58e0535b38f0c))
+
 ## [0.2.0](https://github.com/mattiasgreen/procomp/compare/v0.1.0...v0.2.0) (2026-12-01)
 
 
