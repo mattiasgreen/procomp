@@ -89,18 +89,28 @@ public final class BuildShell {
         }
         RecordWithLiveness state = ((Result.Ok<RecordWithLiveness, DomainError>) readRes).value();
 
-        boolean artifactPresent = false;
-        if (state.record().isEmpty() && service.buildConfig().isPresent() && service.artifactGlob().isPresent()) {
+        Optional<Instant> latestArtifactTimestamp = Optional.empty();
+        boolean shouldScanArtifact = service.artifactGlob().isPresent()
+            && (
+                (state.record().isEmpty() && service.buildConfig().isPresent())
+                    || (state.record().isPresent() && state.record().get() instanceof BuildRunRecord.Failed)
+            );
+        if (shouldScanArtifact) {
             Result<Optional<ArtifactInfo>, DomainError> artRes = projectFiles.findNewestArtifact(
                 service.workingDir(),
                 service.artifactGlob().get(),
                 service.artifactExclude()
             );
             if (artRes instanceof Result.Ok<Optional<ArtifactInfo>, DomainError>(Optional<ArtifactInfo> info)) {
-                artifactPresent = info.isPresent();
+                latestArtifactTimestamp = info.map(ArtifactInfo::lastModified);
             }
         }
-        return Result.ok(BuildEngine.evaluate(state.record(), service.buildConfig().isPresent(), state.pidAlive(), artifactPresent));
+        return Result.ok(BuildEngine.evaluate(
+            state.record(),
+            service.buildConfig().isPresent(),
+            state.pidAlive(),
+            latestArtifactTimestamp
+        ));
     }
 
     /**
