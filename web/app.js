@@ -1222,9 +1222,11 @@ function renderServices() {
       buildBtn.append(document.createTextNode(buildDisplayLabel));
       buildBtn.title = buildQueued
         ? `Queued for Build Run (${row.service}) — Click for Build actions`
-        : row.buildRun?.reason
-          ? `${row.buildRun.reason} — Click for Build actions`
-          : `Click for Build actions (${row.service})`;
+        : buildRunState === 'ARTIFACT_PRESENT' && row.buildRun?.status === 'FAILED'
+          ? `Artifact on disk is newer than last failed build${row.buildRun.reason ? ` (${row.buildRun.reason})` : ''} — Click for Build actions`
+          : row.buildRun?.reason
+            ? `${row.buildRun.reason} — Click for Build actions`
+            : `Click for Build actions (${row.service})`;
       buildBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         openPillMenu('build', row, buildBtn);

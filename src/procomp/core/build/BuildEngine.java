@@ -3,6 +3,7 @@ package procomp.core.build;
 import procomp.core.project.ServiceBuildConfig;
 import procomp.core.project.ServiceDefinition;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -15,15 +16,21 @@ public final class BuildEngine {
 
     /**
      * Derives the read-only {@link ObservedBuildRun} for a Service from its persisted record,
-     * live PID check, Builder configuration, and on-disk Artifact presence.
+     * live PID check, Builder configuration, and latest on-disk Artifact timestamp.
+     *
+     * <p>If the latest tracked Build Run failed, an older or concurrent Artifact on disk does not
+     * mask the failure; however, an Artifact modified strictly after {@code finishedAt} (e.g.,
+     * built outside {@code procomp} or copied as a pre-built Artifact) surfaces as
+     * {@link BuildDisplayState#ARTIFACT_PRESENT} while retaining the prior failed record.
      */
     public static ObservedBuildRun evaluate(
         Optional<BuildRunRecord> record,
         boolean hasBuilder,
         boolean pidAlive,
-        boolean artifactPresent
+        Optional<Instant> latestArtifactTimestamp
     ) {
         Objects.requireNonNull(record, "record must not be null");
+        Objects.requireNonNull(latestArtifactTimestamp, "latestArtifactTimestamp must not be null");
         if (record.isPresent()) {
             BuildRunRecord rec = record.get();
             return switch (rec) {
@@ -32,14 +39,18 @@ public final class BuildEngine {
                     : new ObservedBuildRun(BuildDisplayState.UNKNOWN, Optional.of(BuildStatus.UNKNOWN), record);
                 case BuildRunRecord.Succeeded _ ->
                     new ObservedBuildRun(BuildDisplayState.SUCCEEDED, Optional.of(BuildStatus.SUCCEEDED), record);
-                case BuildRunRecord.Failed _ ->
-                    new ObservedBuildRun(BuildDisplayState.FAILED, Optional.of(BuildStatus.FAILED), record);
+                case BuildRunRecord.Failed f -> {
+                    if (latestArtifactTimestamp.isPresent() && latestArtifactTimestamp.get().isAfter(f.finishedAt())) {
+                        yield new ObservedBuildRun(BuildDisplayState.ARTIFACT_PRESENT, Optional.of(BuildStatus.FAILED), record);
+                    }
+                    yield new ObservedBuildRun(BuildDisplayState.FAILED, Optional.of(BuildStatus.FAILED), record);
+                }
             };
         }
         if (!hasBuilder) {
             return new ObservedBuildRun(BuildDisplayState.NO_BUILDER, Optional.empty(), Optional.empty());
         }
-        if (artifactPresent) {
+        if (latestArtifactTimestamp.isPresent()) {
             return new ObservedBuildRun(BuildDisplayState.ARTIFACT_PRESENT, Optional.empty(), Optional.empty());
         }
         return new ObservedBuildRun(BuildDisplayState.NOT_BUILT, Optional.empty(), Optional.empty());

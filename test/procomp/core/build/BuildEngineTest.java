@@ -42,43 +42,53 @@ public final class BuildEngineTest {
 
     public static void testEvaluateCoversAllSevenExplicitDisplayStates() {
         // 1. No record, no builder -> NO_BUILDER
-        ObservedBuildRun noBuilder = BuildEngine.evaluate(Optional.empty(), false, false, true);
+        ObservedBuildRun noBuilder = BuildEngine.evaluate(Optional.empty(), false, false, Optional.of(T0));
         Assert.assertEquals(BuildDisplayState.NO_BUILDER, noBuilder.displayState(), "no builder");
         Assert.assertEquals(Optional.empty(), noBuilder.status(), "no status when no record");
 
         // 2. No record, has builder, artifact on disk -> ARTIFACT_PRESENT
-        ObservedBuildRun artifactPresent = BuildEngine.evaluate(Optional.empty(), true, false, true);
+        ObservedBuildRun artifactPresent = BuildEngine.evaluate(Optional.empty(), true, false, Optional.of(T0));
         Assert.assertEquals(BuildDisplayState.ARTIFACT_PRESENT, artifactPresent.displayState(), "artifact present");
         Assert.assertEquals(Optional.empty(), artifactPresent.status(), "no build run status yet");
 
         // 3. No record, has builder, no artifact -> NOT_BUILT
-        ObservedBuildRun notBuilt = BuildEngine.evaluate(Optional.empty(), true, false, false);
+        ObservedBuildRun notBuilt = BuildEngine.evaluate(Optional.empty(), true, false, Optional.empty());
         Assert.assertEquals(BuildDisplayState.NOT_BUILT, notBuilt.displayState(), "not built");
 
         // 4. Running + PID alive -> RUNNING
         BuildRunRecord.Running running = new BuildRunRecord.Running(1234L, T0, List.of("./gradlew"), OUT, ERR);
-        ObservedBuildRun live = BuildEngine.evaluate(Optional.of(running), true, true, false);
+        ObservedBuildRun live = BuildEngine.evaluate(Optional.of(running), true, true, Optional.empty());
         Assert.assertEquals(BuildDisplayState.RUNNING, live.displayState(), "running when pid alive");
         Assert.assertEquals(Optional.of(BuildStatus.RUNNING), live.status(), "status RUNNING");
 
         // 5. Running + PID dead -> UNKNOWN
-        ObservedBuildRun unknown = BuildEngine.evaluate(Optional.of(running), true, false, true);
+        ObservedBuildRun unknown = BuildEngine.evaluate(Optional.of(running), true, false, Optional.of(T1));
         Assert.assertEquals(BuildDisplayState.UNKNOWN, unknown.displayState(), "unknown when running pid dead");
         Assert.assertEquals(Optional.of(BuildStatus.UNKNOWN), unknown.status(), "status UNKNOWN");
 
         // 6. Succeeded -> SUCCEEDED
         BuildRunRecord.Succeeded succeeded = new BuildRunRecord.Succeeded(1234L, T0, T1, List.of("./gradlew"), OUT, ERR);
-        ObservedBuildRun ok = BuildEngine.evaluate(Optional.of(succeeded), true, false, true);
+        ObservedBuildRun ok = BuildEngine.evaluate(Optional.of(succeeded), true, false, Optional.of(T1));
         Assert.assertEquals(BuildDisplayState.SUCCEEDED, ok.displayState(), "succeeded");
         Assert.assertEquals(Optional.of(BuildStatus.SUCCEEDED), ok.status(), "status SUCCEEDED");
 
-        // 7. Failed -> FAILED (even if an older artifact exists on disk!)
+        // 7. Failed -> FAILED when no artifact or artifact is older than/equal to finishedAt
         BuildRunRecord.Failed failed = new BuildRunRecord.Failed(
             1234L, T0, T1, Optional.of(1), "Exited with code 1", List.of("./gradlew"), OUT, ERR
         );
-        ObservedBuildRun fail = BuildEngine.evaluate(Optional.of(failed), true, false, true);
-        Assert.assertEquals(BuildDisplayState.FAILED, fail.displayState(), "failed is not masked by stale artifact");
-        Assert.assertEquals(Optional.of(BuildStatus.FAILED), fail.status(), "status FAILED");
+        ObservedBuildRun failStale = BuildEngine.evaluate(Optional.of(failed), true, false, Optional.of(T0));
+        Assert.assertEquals(BuildDisplayState.FAILED, failStale.displayState(), "failed is not masked by stale artifact");
+        Assert.assertEquals(Optional.of(BuildStatus.FAILED), failStale.status(), "status FAILED");
+
+        ObservedBuildRun failEqual = BuildEngine.evaluate(Optional.of(failed), true, false, Optional.of(T1));
+        Assert.assertEquals(BuildDisplayState.FAILED, failEqual.displayState(), "failed is not masked by equal-timestamp artifact");
+
+        // 8. Failed + newer artifact on disk (e.g., built outside procomp or pre-built JAR copied in) -> ARTIFACT_PRESENT
+        Instant afterFailure = T1.plusSeconds(5);
+        ObservedBuildRun recovered = BuildEngine.evaluate(Optional.of(failed), true, false, Optional.of(afterFailure));
+        Assert.assertEquals(BuildDisplayState.ARTIFACT_PRESENT, recovered.displayState(), "newer artifact supersedes failed display state");
+        Assert.assertEquals(Optional.of(BuildStatus.FAILED), recovered.status(), "retains last build status FAILED");
+        Assert.assertEquals(Optional.of(failed), recovered.record(), "retains prior failed build record");
     }
 
     public static void testPlanBuildHandlesConcurrencyUnknownAndForce() {

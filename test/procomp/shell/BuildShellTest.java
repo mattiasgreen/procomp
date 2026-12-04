@@ -235,4 +235,49 @@ public final class BuildShellTest {
         Assert.assertEquals(BuildDisplayState.NOT_BUILT, estate.services().get(1).build().displayState(), "billing NOT_BUILT");
         Assert.assertEquals(BuildDisplayState.NO_BUILDER, estate.services().get(2).build().displayState(), "static-app NO_BUILDER");
     }
+
+    public static void testNewerArtifactAfterFailedBuildShowsArtifactPresent() {
+        Project project = sampleProject();
+        InMemoryStateStore store = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(T0);
+        FakeProcessRunner runner = new FakeProcessRunner(clock).onAttachedExit(_ -> {
+            clock.advance(Duration.ofSeconds(5));
+            return new ExitOutcome.Exited(1);
+        });
+        FakeProjectFiles files = new FakeProjectFiles();
+        Path ordersJar = project.service("orders").orElseThrow().workingDir().resolve("build/libs/orders.jar");
+
+        // Pre-existing artifact from before the failed build
+        files.withFile(ordersJar, T0.minusSeconds(10));
+
+        BuildShell buildShell = new BuildShell(store, runner, files, clock, ProgressObserver.noop());
+        BuildResult result = Assert.assertOk(
+            buildShell.build(project, new BuildRequest(List.of("orders"), false, Optional.empty())),
+            "build orders returns failure outcome"
+        );
+        Assert.assertTrue(result.hasFailures(), "hasFailures must be true");
+        Assert.assertEquals("BUILD_FAILED", result.failures().get(0).error().code(), "BUILD_FAILED code");
+
+        // Older artifact does not hide FAILED
+        ObservedBuildRun failedObs = Assert.assertOk(buildShell.inspectBuild(project, "orders"), "inspect failed");
+        Assert.assertEquals(BuildDisplayState.FAILED, failedObs.displayState(), "older artifact still FAILED");
+
+        // Developer builds externally or copies a pre-built JAR after the failed build finished
+        files.withFile(ordersJar, clock.now().plusSeconds(2));
+
+        ObservedBuildRun recoveredObs = Assert.assertOk(buildShell.inspectBuild(project, "orders"), "inspect recovered");
+        Assert.assertEquals(BuildDisplayState.ARTIFACT_PRESENT, recoveredObs.displayState(), "newer artifact shows ARTIFACT_PRESENT");
+        Assert.assertEquals(Optional.of(BuildStatus.FAILED), recoveredObs.status(), "retains prior FAILED build status");
+        Assert.assertTrue(recoveredObs.record().isPresent(), "retains prior build record");
+
+        StatusShell statusShell = new StatusShell(
+            store, runner, new FakePortScanner(), new FakeHttpClient(), files, clock, ProgressObserver.noop()
+        );
+        StatusShell.EstateStatus estate = Assert.assertOk(statusShell.status(project), "status after external artifact");
+        Assert.assertEquals(
+            BuildDisplayState.ARTIFACT_PRESENT,
+            estate.services().get(0).build().displayState(),
+            "status reports ARTIFACT_PRESENT"
+        );
+    }
 }
