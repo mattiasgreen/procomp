@@ -101,19 +101,10 @@ public final class OsPortScanner implements PortScanner {
         boolean osSnapshotSucceeded = false;
 
         if (os.contains("win")) {
-            java.util.concurrent.CompletableFuture<Optional<String>> tcp4Future =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcp"), observer));
-            java.util.concurrent.CompletableFuture<Optional<String>> tcp6Future =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> runCommandQuiet(List.of("netstat", "-ano", "-p", "tcpv6"), observer));
-            Optional<String> tcp4 = tcp4Future.join();
-            Optional<String> tcp6 = tcp6Future.join();
-            if (tcp4.isPresent()) {
+            Optional<String> netstat = runCommandQuiet(List.of("netstat", "-ano"), observer);
+            if (netstat.isPresent()) {
                 osSnapshotSucceeded = true;
-                parseWindowsNetstatBatch(tcp4.get(), ports, found);
-            }
-            if (tcp6.isPresent()) {
-                osSnapshotSucceeded = true;
-                parseWindowsNetstatBatch(tcp6.get(), ports, found);
+                parseWindowsNetstatBatch(netstat.get(), ports, found);
             }
         } else if (os.contains("mac") || os.contains("darwin")) {
             Optional<String> lsof = runCommandQuiet(List.of("lsof", "-nP", "-iTCP", "-sTCP:LISTEN"), observer);

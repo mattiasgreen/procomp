@@ -121,6 +121,10 @@ final class ProcessLifecycle {
         return stateStore.readManagedProcess(projectName, ProcessKey.service(serviceName));
     }
 
+    Result<Optional<ManagedProcessRecord>, DomainError> readManagedGatewayRecord(String projectName) {
+        return stateStore.readManagedProcess(projectName, ProcessKey.gateway());
+    }
+
     Map<Long, Long> snapshotRssBytes() {
         Map<Long, Long> snapshot = processRunner.snapshotRssBytes();
         if (snapshot.isEmpty()) {
@@ -205,6 +209,16 @@ final class ProcessLifecycle {
 
     Result<DiscoveryContext, DomainError> discoverGateway(String projectName, GatewayDefinition gateway) {
         return discoverGateway(projectName, Optional.of(gateway));
+    }
+
+    Result<DiscoveryContext, DomainError> discoverGateway(
+        String projectName,
+        GatewayDefinition gateway,
+        Optional<ManagedProcessRecord> preReadManagedRecord,
+        Optional<Map<Integer, PortBinding>> portSnapshot
+    ) {
+        ProcessTarget target = targetForGateway(projectName, Optional.of(gateway));
+        return discoverTargetWithManagedRecord(target, Optional.empty(), preReadManagedRecord, portSnapshot);
     }
 
     Result<DiscoveryContext, DomainError> discoverGateway(String projectName, Optional<GatewayDefinition> gateway) {

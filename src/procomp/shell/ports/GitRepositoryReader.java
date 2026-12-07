@@ -8,6 +8,7 @@ import procomp.core.git.StashEntry;
 import procomp.core.project.RepositoryRef;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -17,6 +18,14 @@ import java.util.Optional;
 public interface GitRepositoryReader {
 
     Result<RepositoryObservation, DomainError> observe(RepositoryRef repository);
+
+    /**
+     * Observes a {@code Repository} locally, optionally emitting OS probe Command Records to {@code observer}.
+     */
+    default Result<RepositoryObservation, DomainError> observe(RepositoryRef repository, ProgressObserver observer) {
+        Objects.requireNonNull(observer, "observer must not be null");
+        return observe(repository);
+    }
 
     Result<List<BranchInfo>, DomainError> listBranches(RepositoryRef repository);
 

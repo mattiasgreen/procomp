@@ -145,6 +145,7 @@ public final class GitPlatformIntegrationTest {
                 gitReader.observe(ordersRepo), "observe after switch"
             );
             Assert.assertEquals(Optional.of("feature/pricing"), afterSwitch.branchName(), "now on feature/pricing");
+            Assert.assertEquals(1, afterSwitch.stashCount(), "single-process observe reports stashCount from --show-stash");
 
             // 6. Switch back via --default, then push a new commit to bare remote, fetch -> behind 1, pull --ff-only -> behind 0
             GitShell.GitBatchReport switchedDefault = Assert.assertOk(

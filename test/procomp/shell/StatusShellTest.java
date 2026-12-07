@@ -329,6 +329,57 @@ public final class StatusShellTest {
         Assert.assertEquals(0, portScanCalls[0], "port scan skipped when all services have managed records");
     }
 
+    public static void testStatusReusesSingleBatchPortSnapshotForUnmanagedGateway() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadRichProject(root, "sec");
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-11-20T12:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        var httpClient = new FakeHttpClient();
+        var projectFiles = new FakeProjectFiles();
+
+        final int[] batchCalls = {0};
+        final int[] singleCalls = {0};
+        final java.util.Set<Integer> scannedPorts = new java.util.LinkedHashSet<>();
+        procomp.shell.ports.PortScanner trackingScanner = new procomp.shell.ports.PortScanner() {
+            @Override
+            public boolean isTcpListening(int port, Duration timeout) {
+                return port == 8080;
+            }
+            @Override
+            public Result<Optional<procomp.core.process.PortBinding>, DomainError> findListener(int port) {
+                singleCalls[0]++;
+                return Result.ok(Optional.empty());
+            }
+            @Override
+            public Result<Map<Integer, procomp.core.process.PortBinding>, DomainError> findListeners(java.util.Set<Integer> ports) {
+                batchCalls[0]++;
+                scannedPorts.addAll(ports);
+                if (ports.contains(8080)) {
+                    return Result.ok(Map.of(8080, new procomp.core.process.PortBinding(8080, Optional.of(8800L), "127.0.0.1:8080")));
+                }
+                return Result.ok(Map.of());
+            }
+        };
+
+        processRunner.registerProcess(new ObservedProcess(
+            8800L, true, Optional.of(Instant.parse("2026-11-20T11:00:00Z")),
+            Optional.of("java -jar wiremock.jar"), List.of(), List.of(), Optional.empty(), Optional.of("java")
+        ));
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/health"), 200, "OK");
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/mappings"), 200, "{\"mappings\":[]}");
+
+        StatusShell statusShell = new StatusShell(stateStore, processRunner, trackingScanner, httpClient, projectFiles, clock);
+        StatusShell.EstateStatus status = Assert.assertOk(statusShell.status(project), "status succeeds");
+        Assert.assertEquals(1, batchCalls[0], "exactly one batch port scan for unmanaged services + unmanaged gateway");
+        Assert.assertEquals(0, singleCalls[0], "no duplicate single-port findListener call for gateway");
+        Assert.assertTrue(scannedPorts.contains(8080), "gateway port included in batch scan");
+        Assert.assertTrue(scannedPorts.contains(9001), "unmanaged service port included in batch scan");
+        GatewayShell.GatewayStatusReport gw = status.gateway().report().orElseThrow();
+        Assert.assertEquals(Ownership.UNMANAGED, gw.discovery().ownership(), "unmanaged gateway discovered from batch snapshot");
+        Assert.assertEquals(HealthState.HEALTHY, gw.discovery().health(), "unmanaged gateway healthy");
+    }
+
     public static void testStatusAggregatesRssAcrossManagedUnmanagedConflictAndGatewayInSingleBatch() {
         Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
         Project project = loadRichProject(root, "sec");
@@ -490,6 +541,79 @@ public final class StatusShellTest {
         Assert.assertEquals(3, gcAll.ranCount(), "GC ran on orders + gateway + procomp");
         Assert.assertEquals(0, gcAll.failedCount(), "no GC failures");
         Assert.assertTrue(processRunner.gcPids().containsAll(List.of(4100L, 8800L, 9999L)), "all 3 JVM PIDs received GC");
+    }
+
+    public static void testStatusSkipsGitObservationWhenIncludeGitFalse() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        var configSource = new InMemoryConfigSource(root)
+            .withFile(root.resolve("procomp.json"), """
+                {
+                  "project": "acme",
+                  "repositoriesRoot": ".",
+                  "runtimes": {
+                    "java": { "command": ["java", "-jar", "svc.jar"] }
+                  },
+                  "services": {
+                    "orders": { "runtime": "java", "port": 9001, "repositoryUrl": "https://example.com/orders.git" },
+                    "static-app": { "runtime": "java", "port": 9002, "workingDir": "static-app" }
+                  }
+                }
+                """);
+        Project project = Assert.assertOk(new ProjectLoader(configSource).load(Optional.empty()), "project loads");
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-11-20T12:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        final int[] observeCalls = {0};
+        procomp.shell.ports.GitRepositoryReader trackingGitReader = new procomp.shell.ports.GitRepositoryReader() {
+            @Override
+            public Result<procomp.core.git.RepositoryObservation, DomainError> observe(procomp.core.project.RepositoryRef repo) {
+                observeCalls[0]++;
+                return Result.ok(new procomp.core.git.RepositoryObservation.NotCloned(repo));
+            }
+
+            @Override
+            public Result<List<procomp.core.git.BranchInfo>, DomainError> listBranches(procomp.core.project.RepositoryRef repo) {
+                return Result.ok(List.of());
+            }
+
+            @Override
+            public Result<List<procomp.core.git.StashEntry>, DomainError> listStashes(procomp.core.project.RepositoryRef repo) {
+                return Result.ok(List.of());
+            }
+
+            @Override
+            public Result<Optional<String>, DomainError> resolveDefaultBranch(procomp.core.project.RepositoryRef repo) {
+                return Result.ok(Optional.empty());
+            }
+        };
+        GitShell gitShell = new GitShell(stateStore, processRunner, trackingGitReader, clock, new RecordingObserver());
+        StatusShell statusShell = new StatusShell(
+            stateStore, processRunner, new FakePortScanner(), new FakeHttpClient(),
+            new FakeProjectFiles(), clock, new RecordingObserver(), Optional.of(gitShell)
+        );
+
+        StatusShell.EstateStatus fast = Assert.assertOk(
+            statusShell.status(project, StatusShell.StatusScope.ALL, false),
+            "status with includeGit=false succeeds"
+        );
+        Assert.assertEquals(0, observeCalls[0], "includeGit=false must not invoke GitRepositoryReader.observe");
+        StatusShell.ServiceStatusRow ordersRow = fast.services().stream()
+            .filter(r -> r.service().equals("orders")).findFirst().orElseThrow();
+        StatusShell.ServiceStatusRow staticRow = fast.services().stream()
+            .filter(r -> r.service().equals("static-app")).findFirst().orElseThrow();
+        Assert.assertEquals(Optional.of("orders"), ordersRow.repository(), "orders reports configured repository name");
+        Assert.assertTrue(ordersRow.git().isEmpty(), "orders git observation omitted when includeGit=false");
+        Assert.assertTrue(staticRow.repository().isEmpty(), "static-app has no configured repository");
+        Assert.assertTrue(staticRow.git().isEmpty(), "static-app git observation empty");
+
+        StatusShell.EstateStatus full = Assert.assertOk(
+            statusShell.status(project, StatusShell.StatusScope.ALL, true),
+            "status with includeGit=true succeeds"
+        );
+        Assert.assertEquals(1, observeCalls[0], "includeGit=true observes configured repository");
+        StatusShell.ServiceStatusRow ordersFull = full.services().stream()
+            .filter(r -> r.service().equals("orders")).findFirst().orElseThrow();
+        Assert.assertTrue(ordersFull.git().isPresent(), "orders git observation present when includeGit=true");
     }
 
     private static Project loadRichProject(Path root, String secret) {

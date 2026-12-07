@@ -79,9 +79,21 @@ function parseJsonSafe(raw) {
   }
 }
 
-export function fetchStatus({ scope = 'all' } = {}) {
-  const qs = scope === 'local' ? '?scope=local' : '';
-  return requestJson(`/api/status${qs}`);
+export function fetchStatus({ scope = 'all', includeGit = false } = {}) {
+  const params = new URLSearchParams();
+  if (scope === 'local') {
+    params.set('scope', 'local');
+  }
+  if (!includeGit) {
+    params.set('includeGit', 'false');
+  }
+  const qs = params.toString();
+  return requestJson(qs ? `/api/status?${qs}` : '/api/status');
+}
+
+export function fetchGitStatus({ localOnly = false } = {}) {
+  const qs = localOnly ? '?local=true' : '';
+  return requestJson(`/api/git/status${qs}`);
 }
 
 export function fetchOperations() {

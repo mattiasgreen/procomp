@@ -539,12 +539,14 @@ public final class ApiRouter {
     private ApiResponse handleStatus(String rawQuery) {
         String cliCommand = cli.status(false);
         StatusShell.StatusScope scope = StatusShell.StatusScope.ALL;
+        boolean includeGit = true;
         if (rawQuery != null && !rawQuery.isBlank()) {
             Result<Map<String, String>, DomainError> qRes = parseQuery(rawQuery);
             if (qRes instanceof Result.Err<Map<String, String>, DomainError>(DomainError err)) {
                 return errorResponse(400, err, cliCommand);
             }
-            String rawScope = ((Result.Ok<Map<String, String>, DomainError>) qRes).value().getOrDefault("scope", "all");
+            Map<String, String> query = ((Result.Ok<Map<String, String>, DomainError>) qRes).value();
+            String rawScope = query.getOrDefault("scope", "all");
             if ("local".equalsIgnoreCase(rawScope)) {
                 scope = StatusShell.StatusScope.LOCAL;
             } else if (!"all".equalsIgnoreCase(rawScope) && !rawScope.isBlank()) {
@@ -554,6 +556,11 @@ public final class ApiRouter {
                     cliCommand
                 );
             }
+            Result<Boolean, DomainError> includeGitRes = parseOptionalQueryBoolean(query, "includeGit", true);
+            if (includeGitRes instanceof Result.Err<Boolean, DomainError>(DomainError err)) {
+                return errorResponse(400, err, cliCommand);
+            }
+            includeGit = ((Result.Ok<Boolean, DomainError>) includeGitRes).value();
         }
 
         Result<LoadedProject, DomainError> loadedRes = projectHolder.current();
@@ -569,7 +576,7 @@ public final class ApiRouter {
         }
         StatusShell statusShell = ((Result.Ok<StatusShell, DomainError>) statusShellRes).value();
 
-        Result<EstateStatus, DomainError> estateRes = statusShell.status(project, scope);
+        Result<EstateStatus, DomainError> estateRes = statusShell.status(project, scope, includeGit);
         if (estateRes instanceof Result.Err<EstateStatus, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);
         }
@@ -579,6 +586,7 @@ public final class ApiRouter {
         Map<String, JsonValue> envelope = new LinkedHashMap<>();
         envelope.put("data", DomainJson.estateStatus(estate));
         envelope.put("scope", Json.str(scope.name().toLowerCase(Locale.ROOT)));
+        envelope.put("gitIncluded", Json.bool(includeGit));
         envelope.put("activeOperations", activeOperationsJson(project.name()));
         envelope.put("buildInfo", buildInfoJson(BuildInfo.current()));
         envelope.put("profiles", DomainJson.profilesArray(profiles));
@@ -2445,6 +2453,17 @@ public final class ApiRouter {
             return domainErrorResponse(err, cliCommand);
         }
         Project project = ((Result.Ok<LoadedProject, DomainError>) loadedRes).value().project();
+        if (project.repositories().isEmpty() && !fetch) {
+            Instant observedAt = runtime.clock().map(Clock::now).orElseGet(Instant::now);
+            GitShell.GitStatusReport emptyReport = new GitShell.GitStatusReport(
+                project.name(),
+                observedAt,
+                project.repositorySettings().fetchWarnAfterHours(),
+                List.of(),
+                Optional.empty()
+            );
+            return okEnvelope(DomainJson.gitStatusReport(emptyReport), cliCommand);
+        }
         Result<GitShell, DomainError> shellRes = runtime.gitShell();
         if (shellRes instanceof Result.Err<GitShell, DomainError>(DomainError err)) {
             return domainErrorResponse(err, cliCommand);

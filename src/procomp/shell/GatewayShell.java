@@ -10,6 +10,8 @@ import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.WireMockMapping;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthState;
+import procomp.core.process.ManagedProcessRecord;
+import procomp.core.process.PortBinding;
 import procomp.core.process.ProcessMemory;
 import procomp.core.project.GatewayDefinition;
 import procomp.core.project.Project;
@@ -258,6 +260,11 @@ public final class GatewayShell {
         return statusWithMemory(project, routing, lifecycle.snapshotProcessMemory());
     }
 
+    Result<Optional<ManagedProcessRecord>, DomainError> readManagedRecord(Project project) {
+        Objects.requireNonNull(project, "project must not be null");
+        return lifecycle.readManagedGatewayRecord(project.name());
+    }
+
     Result<GatewayStatusReport, DomainError> statusWithMemory(
         Project project,
         RoutingTable routing,
@@ -278,7 +285,44 @@ public final class GatewayShell {
             return Result.err(err);
         }
         DiscoveryResult discovery = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery();
+        return buildStatusReport(project, gateway, routing, discovery, memorySnapshot);
+    }
 
+    Result<GatewayStatusReport, DomainError> statusWithMemory(
+        Project project,
+        RoutingTable routing,
+        Map<Long, ProcessMemory> memorySnapshot,
+        Optional<ManagedProcessRecord> preReadManagedRecord,
+        Map<Integer, PortBinding> portSnapshot
+    ) {
+        Objects.requireNonNull(project, "project must not be null");
+        Objects.requireNonNull(routing, "routing must not be null");
+        Objects.requireNonNull(memorySnapshot, "memorySnapshot must not be null");
+        Objects.requireNonNull(preReadManagedRecord, "preReadManagedRecord must not be null");
+        Objects.requireNonNull(portSnapshot, "portSnapshot must not be null");
+
+        Result<GatewayDefinition, DomainError> gwRes = requireGateway(project);
+        if (gwRes instanceof Result.Err<GatewayDefinition, DomainError>(DomainError err)) {
+            return Result.err(err);
+        }
+        GatewayDefinition gateway = ((Result.Ok<GatewayDefinition, DomainError>) gwRes).value();
+
+        Result<DiscoveryContext, DomainError> discRes =
+            lifecycle.discoverGateway(project.name(), gateway, preReadManagedRecord, Optional.of(portSnapshot));
+        if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
+            return Result.err(err);
+        }
+        DiscoveryResult discovery = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery();
+        return buildStatusReport(project, gateway, routing, discovery, memorySnapshot);
+    }
+
+    private Result<GatewayStatusReport, DomainError> buildStatusReport(
+        Project project,
+        GatewayDefinition gateway,
+        RoutingTable routing,
+        DiscoveryResult discovery,
+        Map<Long, ProcessMemory> memorySnapshot
+    ) {
         String mappingsBody = "";
         boolean healthy = discovery.health() == HealthState.HEALTHY;
         if (healthy) {

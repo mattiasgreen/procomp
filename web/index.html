@@ -37,7 +37,7 @@
           <span id="poll-label" class="poll-label">Connecting…</span>
           <span id="last-updated" class="last-updated"></span>
         </div>
-        <label class="checkbox-label refresh-auto-label" title="Toggle automatic Discovery refresh">
+        <label class="checkbox-label refresh-auto-label" title="Toggle automatic Service &amp; Gateway status refresh (excludes Git)">
           <input id="chk-auto-refresh" type="checkbox" checked>
           <span>Auto</span>
         </label>
@@ -47,9 +47,13 @@
           <option value="10000">10s</option>
           <option value="30000">30s</option>
         </select>
-        <button id="btn-refresh" type="button" class="btn btn-secondary" title="Run Discovery now (procomp status)">
+        <button id="btn-refresh" type="button" class="btn btn-secondary" title="Refresh Service, Build &amp; Gateway status now (fast — excludes Git)">
           <span id="refresh-spinner" class="btn-spinner" aria-hidden="true" hidden></span>
-          <span>Refresh</span>
+          <span>Refresh Status</span>
+        </button>
+        <button id="btn-refresh-git" type="button" class="btn btn-secondary" title="Refresh local Git status for Repositories (procomp git status)">
+          <span id="refresh-git-spinner" class="btn-spinner" aria-hidden="true" hidden></span>
+          <span>Refresh Git</span>
         </button>
       </div>
     </header>

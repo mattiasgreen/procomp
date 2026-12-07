@@ -7,6 +7,7 @@ import {
   deleteProfile,
   fetchGatewayLogs,
   fetchGitBranches,
+  fetchGitStatus,
   fetchInspect,
   fetchOperations,
   fetchServiceLogs,
@@ -74,6 +75,11 @@ const state = {
   pollTimer: null,
   statusInFlightCount: 0,
   statusSeq: 0,
+  gitByRepository: new Map(),
+  gitInFlightCount: 0,
+  gitSeq: 0,
+  gitLastUpdated: null,
+  hasTriggeredInitialGitRefresh: false,
   hasExplicitCliCommand: false,
   hasRecordedInitialCliCommand: false,
   cliHistory: [],
@@ -147,6 +153,8 @@ const dom = {
   selectRefreshInterval: document.getElementById('select-refresh-interval'),
   btnRefresh: document.getElementById('btn-refresh'),
   refreshSpinner: document.getElementById('refresh-spinner'),
+  btnRefreshGit: document.getElementById('btn-refresh-git'),
+  refreshGitSpinner: document.getElementById('refresh-git-spinner'),
 
   viewServices: document.getElementById('view-services'),
   viewLogs: document.getElementById('view-logs'),
@@ -1240,7 +1248,20 @@ function renderServices() {
     const tdGit = el('td');
     const git = row.git;
     if (!git) {
-      tdGit.append(el('span', 'badge badge-neutral', 'NO_REPO'));
+      if (row.repository) {
+        const pendingBadge = el('span', 'badge badge-neutral');
+        if (state.gitInFlightCount > 0) {
+          pendingBadge.append(el('span', 'cell-spinner'));
+          pendingBadge.append(document.createTextNode('Git…'));
+          pendingBadge.title = `Refreshing local Git status for ${row.repository}…`;
+        } else {
+          pendingBadge.textContent = '—';
+          pendingBadge.title = `Repository ${row.repository} — Click Refresh Git to load Git status`;
+        }
+        tdGit.append(pendingBadge);
+      } else {
+        tdGit.append(el('span', 'badge badge-neutral', 'NO_REPO'));
+      }
     } else {
       const gitQueued = git.latestRun?.status !== 'RUNNING' && state.activeOperations.git.has(git.repository);
       const gitLabel = gitQueued ? 'QUEUED' : (git.compact || git.state || 'NO_REPO');
@@ -1414,6 +1435,89 @@ function renderProgressStrip() {
 
 /* ---------- Polling & Discovery ---------- */
 
+function hydrateEstateGit(estate) {
+  if (!estate || !Array.isArray(estate.services)) {
+    return;
+  }
+  for (const row of estate.services) {
+    if (row.git && row.git.repository) {
+      state.gitByRepository.set(row.git.repository, row.git);
+    } else if (row.repository && state.gitByRepository.has(row.repository)) {
+      row.git = state.gitByRepository.get(row.repository);
+    }
+  }
+}
+
+function updateGitRefreshTooltip() {
+  if (!dom.btnRefreshGit) {
+    return;
+  }
+  if (state.gitLastUpdated) {
+    dom.btnRefreshGit.title = `Refresh local Git status for Repositories (last refreshed ${formatClockTime(state.gitLastUpdated)})`;
+  } else {
+    dom.btnRefreshGit.title = 'Refresh local Git status for Repositories (procomp git status)';
+  }
+}
+
+async function refreshGitStatus({ explicit = false, force = false } = {}) {
+  if (state.gitInFlightCount > 0 && !explicit && !force) {
+    return;
+  }
+  const reqSeq = ++state.gitSeq;
+  state.gitInFlightCount += 1;
+  if (dom.refreshGitSpinner) {
+    dom.refreshGitSpinner.hidden = false;
+  }
+  if (explicit && dom.btnRefreshGit) {
+    dom.btnRefreshGit.disabled = true;
+  }
+  if (state.estate) {
+    renderServices();
+  }
+
+  const localOnly = state.servicesFilter.localOnly;
+  try {
+    const payload = await fetchGitStatus({ localOnly });
+    if (reqSeq !== state.gitSeq) {
+      return;
+    }
+    const repos = Array.isArray(payload?.data?.repositories) ? payload.data.repositories : [];
+    for (const repoRow of repos) {
+      if (repoRow && repoRow.repository) {
+        state.gitByRepository.set(repoRow.repository, repoRow);
+      }
+    }
+    state.gitLastUpdated = new Date();
+    updateGitRefreshTooltip();
+    if (explicit && payload?.cliCommand) {
+      setCliCommand(payload.cliCommand, { explicit: true });
+    }
+    if (state.estate) {
+      hydrateEstateGit(state.estate);
+      renderServices();
+      renderProgressStrip();
+    }
+  } catch (err) {
+    if (reqSeq !== state.gitSeq) {
+      return;
+    }
+    if (explicit) {
+      showError(err, { fromPoll: false });
+    }
+  } finally {
+    state.gitInFlightCount = Math.max(0, state.gitInFlightCount - 1);
+    if (dom.refreshGitSpinner && state.gitInFlightCount === 0) {
+      dom.refreshGitSpinner.hidden = true;
+    }
+    if (explicit && dom.btnRefreshGit) {
+      dom.btnRefreshGit.disabled = false;
+    }
+    if (state.estate) {
+      renderServices();
+    }
+  }
+}
+
 async function refreshStatus({ explicit = false, force = false } = {}) {
   if (state.statusInFlightCount > 0 && !explicit && !force) {
     return;
@@ -1429,11 +1533,25 @@ async function refreshStatus({ explicit = false, force = false } = {}) {
 
   const scope = state.servicesFilter.localOnly ? 'local' : 'all';
   try {
-    const payload = await fetchStatus({ scope });
+    const payload = await fetchStatus({ scope, includeGit: false });
     if (reqSeq !== state.statusSeq) {
       return;
     }
+    hydrateEstateGit(payload.data);
     state.estate = payload.data;
+    const hasConfiguredRepos = (state.estate?.services || []).some((r) => Boolean(r.repository || r.git));
+    if (dom.btnRefreshGit) {
+      dom.btnRefreshGit.hidden = !hasConfiguredRepos;
+    }
+    if (!state.hasTriggeredInitialGitRefresh && hasConfiguredRepos) {
+      const needsInitialGit = (state.estate?.services || []).some(
+        (r) => r.repository && !r.git && !state.gitByRepository.has(r.repository),
+      );
+      if (needsInitialGit) {
+        state.hasTriggeredInitialGitRefresh = true;
+        refreshGitStatus({ explicit: false });
+      }
+    }
     state.profiles = payload.profiles || [];
     state.configPath = payload.configPath || '';
     state.buildInfo = payload.buildInfo || null;
@@ -1599,6 +1717,9 @@ function syncOperationsWatcher() {
       };
       const nextKey = serializeActiveOperations(nextOps);
       const changed = nextKey !== state.lastOperationsKey;
+      const prevGitKey = [...state.activeOperations.git].sort().join(',');
+      const nextGitKey = [...nextOps.git].sort().join(',');
+      const gitOpsChanged = prevGitKey !== nextGitKey;
       state.lastOperationsKey = nextKey;
       const nowEmpty = !hasActiveServerOperations(nextOps);
       if (nowEmpty) {
@@ -1607,6 +1728,9 @@ function syncOperationsWatcher() {
       if (changed) {
         state.activeOperations = nextOps;
         await refreshStatus({ explicit: false, force: true });
+        if (gitOpsChanged) {
+          await refreshGitStatus({ explicit: false, force: true });
+        }
       }
     } catch {
       // Ignore transient errors from lightweight operations watcher.
@@ -1656,13 +1780,14 @@ function canAutoReconcileGateway() {
 async function runAction(
   controls,
   actionFn,
-  { onSettled = null, autoReconcile = false, activity = null } = {},
+  { onSettled = null, autoReconcile = false, activity = null, refreshGit = false } = {},
 ) {
   const list = Array.from(controls || []).filter(Boolean);
   for (const control of list) {
     control.disabled = true;
   }
   const active = activity ? beginActivity(activity) : null;
+  const shouldRefreshGit = refreshGit || Boolean(activity?.gitRepo);
   let actionSucceeded = false;
   try {
     const payload = await actionFn();
@@ -1687,6 +1812,9 @@ async function runAction(
     }
     clearError();
     await refreshStatus({ explicit: false, force: true });
+    if (shouldRefreshGit) {
+      await refreshGitStatus({ explicit: false, force: true });
+    }
   } catch (err) {
     if (onSettled) {
       onSettled();
@@ -1694,6 +1822,9 @@ async function runAction(
     showError(err);
     if (actionSucceeded) {
       await refreshStatus({ explicit: false, force: true });
+      if (shouldRefreshGit) {
+        await refreshGitStatus({ explicit: false, force: true });
+      }
     }
   } finally {
     active?.finish();
@@ -3016,7 +3147,10 @@ async function handleGitSwitchFetch() {
     const payload = await gitFetch([repo]);
     if (payload.cliCommand) setCliCommand(payload.cliCommand, { explicit: true });
     await loadGitSwitchBranches(repo);
-    await refreshStatus({ explicit: false });
+    await Promise.all([
+      refreshStatus({ explicit: false }),
+      refreshGitStatus({ explicit: false, force: true }),
+    ]);
   } catch (err) {
     dom.gitSwitchError.textContent = err instanceof Error ? err.message : String(err);
     dom.gitSwitchError.hidden = false;
@@ -3041,7 +3175,10 @@ async function handleGitSwitchStash() {
     const payload = await gitStash({ targets: [repo], includeUntracked: true });
     if (payload.cliCommand) setCliCommand(payload.cliCommand, { explicit: true });
     await loadGitSwitchBranches(repo);
-    await refreshStatus({ explicit: false });
+    await Promise.all([
+      refreshStatus({ explicit: false }),
+      refreshGitStatus({ explicit: false, force: true }),
+    ]);
   } catch (err) {
     dom.gitSwitchError.textContent = err instanceof Error ? err.message : String(err);
     dom.gitSwitchError.hidden = false;
@@ -3069,7 +3206,10 @@ async function handleGitSwitchExecute(useDefault) {
     const payload = await gitSwitch({ branch, useDefault, targets: [repo] });
     if (payload.cliCommand) setCliCommand(payload.cliCommand, { explicit: true });
     closeGitSwitchDialog();
-    await refreshStatus({ explicit: false });
+    await Promise.all([
+      refreshStatus({ explicit: false }),
+      refreshGitStatus({ explicit: false, force: true }),
+    ]);
   } catch (err) {
     dom.gitSwitchError.textContent = err instanceof Error ? err.message : String(err);
     dom.gitSwitchError.hidden = false;
@@ -3877,8 +4017,8 @@ function confirmBulkAction({ badge = 'BULK ACTION', title = 'Confirm Bulk Action
 
 async function handleBulkGitOp(op, button) {
   const scope = resolveBulkScope();
-  const repoRows = scope.rows.filter((r) => Boolean(r.git));
-  const uniqueRepos = [...new Set(repoRows.map((r) => r.git.repository))];
+  const repoRows = scope.rows.filter((r) => Boolean(r.git?.repository || r.repository));
+  const uniqueRepos = [...new Set(repoRows.map((r) => r.git?.repository || r.repository))];
   const serviceTargets = repoRows.map((r) => r.service);
   const allFlag = scope.mode === 'all';
   const explicitTargets = scope.mode === 'selected' ? scope.services : [];
@@ -4117,6 +4257,9 @@ function init() {
   dom.navTabLogs.addEventListener('click', () => switchAppView('logs'));
 
   dom.btnRefresh.addEventListener('click', () => refreshStatus({ explicit: true }));
+  if (dom.btnRefreshGit) {
+    dom.btnRefreshGit.addEventListener('click', () => refreshGitStatus({ explicit: true }));
+  }
   dom.btnDismissError.addEventListener('click', clearError);
 
   state.autoRefresh = loadAutoRefreshPreference();
@@ -4258,6 +4401,14 @@ function init() {
     state.servicesFilter.localOnly = !state.servicesFilter.localOnly;
     renderServices();
     refreshStatus({ explicit: false });
+    if (!state.servicesFilter.localOnly) {
+      const hasUnloadedRepo = (state.estate?.services || []).some(
+        (r) => r.repository && !state.gitByRepository.has(r.repository),
+      );
+      if (hasUnloadedRepo) {
+        refreshGitStatus({ explicit: false });
+      }
+    }
   });
 
   dom.btnDrawerClose.addEventListener('click', closeDrawer);

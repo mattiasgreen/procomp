@@ -2,12 +2,16 @@ package procomp.platform;
 
 import procomp.core.common.DomainError;
 import procomp.core.common.Result;
+import procomp.core.diagnostics.CommandKind;
+import procomp.core.diagnostics.DiagnosticCategory;
+import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.git.BranchInfo;
 import procomp.core.git.GitOutputParser;
 import procomp.core.git.RepositoryObservation;
 import procomp.core.git.StashEntry;
 import procomp.core.project.RepositoryRef;
 import procomp.shell.ports.GitRepositoryReader;
+import procomp.shell.ports.ProgressObserver;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -33,6 +38,13 @@ public final class OsGitRepositoryReader implements GitRepositoryReader {
 
     @Override
     public Result<RepositoryObservation, DomainError> observe(RepositoryRef repository) {
+        return observe(repository, ProgressObserver.noop());
+    }
+
+    @Override
+    public Result<RepositoryObservation, DomainError> observe(RepositoryRef repository, ProgressObserver observer) {
+        Objects.requireNonNull(repository, "repository must not be null");
+        Objects.requireNonNull(observer, "observer must not be null");
         Path root = repository.root();
         if (!Files.exists(root)) {
             return Result.ok(new RepositoryObservation.NotCloned(repository));
@@ -45,14 +57,24 @@ public final class OsGitRepositoryReader implements GitRepositoryReader {
             return Result.ok(new RepositoryObservation.NotAGitRepository(repository, isDirectoryEmpty(root)));
         }
 
-        Result<ExecResult, DomainError> statusRes = runGit(
-            root,
-            List.of("git", "status", "--porcelain=v2", "--branch")
-        );
+        List<String> statusCmd = List.of("git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "--show-stash");
+        Instant start = Instant.now();
+        Result<ExecResult, DomainError> statusRes = runGit(root, statusCmd);
         if (statusRes.isErr()) {
+            DomainError err = ((Result.Err<ExecResult, DomainError>) statusRes).error();
+            emitProbeCommand(observer, repository.name(), root, statusCmd, start, Optional.empty(), Optional.of(err.message()));
             return statusRes.castError();
         }
         ExecResult statusExec = okVal(statusRes);
+        emitProbeCommand(
+            observer,
+            repository.name(),
+            root,
+            statusCmd,
+            start,
+            Optional.of(statusExec.exitCode()),
+            statusExec.exitCode() == 0 ? Optional.empty() : Optional.of("exit code " + statusExec.exitCode())
+        );
         if (statusExec.exitCode() != 0) {
             return Result.err(DomainError.of(
                 "GIT_OBSERVE_FAILED",
@@ -62,13 +84,6 @@ public final class OsGitRepositoryReader implements GitRepositoryReader {
         }
 
         GitOutputParser.ParsedStatus parsed = GitOutputParser.parseStatusPorcelainV2(statusExec.stdout());
-
-        int stashCount = 0;
-        Result<ExecResult, DomainError> stashRes = runGit(root, List.of("git", "stash", "list"));
-        if (stashRes instanceof Result.Ok<ExecResult, DomainError>(ExecResult se) && se.exitCode() == 0) {
-            stashCount = GitOutputParser.parseStashList(se.stdout()).size();
-        }
-
         Optional<Instant> lastFetchedAt = readLocalFetchTimestamp(root, dotGit);
 
         return Result.ok(new RepositoryObservation.Cloned(
@@ -80,7 +95,7 @@ public final class OsGitRepositoryReader implements GitRepositoryReader {
             parsed.stagedCount(),
             parsed.unstagedCount(),
             parsed.untrackedCount(),
-            stashCount,
+            parsed.stashCount(),
             lastFetchedAt
         ));
     }
@@ -265,6 +280,35 @@ public final class OsGitRepositoryReader implements GitRepositoryReader {
         } catch (IOException ignored) {
             // Stream closed on termination.
         }
+    }
+
+    private static void emitProbeCommand(
+        ProgressObserver observer,
+        String repositoryName,
+        Path workingDir,
+        List<String> command,
+        Instant startedAt,
+        Optional<Integer> exitCode,
+        Optional<String> error
+    ) {
+        Instant now = Instant.now();
+        long elapsedMs = Math.max(0L, Duration.between(startedAt, now).toMillis());
+        observer.emit(new DiagnosticEvent.CommandExecuted(
+            now,
+            observer.runId(),
+            DiagnosticCategory.DISCOVERY,
+            Optional.of(repositoryName),
+            CommandKind.PROBE,
+            Optional.of(workingDir.toString()),
+            command,
+            Map.of(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            exitCode,
+            elapsedMs,
+            error
+        ));
     }
 
     private static <T> T okVal(Result<T, DomainError> res) {

@@ -61,6 +61,55 @@ public final class ProcessPlatformIntegrationTest {
             );
             Assert.assertTrue(found.isPresent(), "found matching jar");
             Assert.assertEquals(newJar.toAbsolutePath().normalize(), found.get().path(), "excluded *-plain.jar and picked newest fat jar");
+
+            // Relative-path exclude glob still matches relative to baseDir when anchored to literal prefix
+            Optional<ArtifactInfo> foundWithRelExclude = Assert.assertOk(
+                files.findNewestArtifact(tmp, "svc1-mod/build/libs/*.jar", Optional.of("svc1-mod/build/libs/*-plain.jar")),
+                "findNewestArtifact with relative exclude succeeds"
+            );
+            Assert.assertEquals(
+                Optional.of(newJar.toAbsolutePath().normalize()),
+                foundWithRelExclude.map(ArtifactInfo::path),
+                "relative exclude glob still matched relative to baseDir"
+            );
+
+            // Non-existent literal prefix directory returns Optional.empty immediately
+            Optional<ArtifactInfo> missingPrefix = Assert.assertOk(
+                files.findNewestArtifact(tmp, "missing-mod/target/*.jar", Optional.empty()),
+                "non-existent prefix dir returns empty"
+            );
+            Assert.assertEquals(Optional.empty(), missingPrefix, "non-existent prefix yields empty");
+
+            // Single-level glob does not descend into nested subdirectories, while **/*.jar does
+            Path targetDir = tmp.resolve("target");
+            Path nestedDir = targetDir.resolve("nested");
+            Files.createDirectories(nestedDir);
+            Path topJar = targetDir.resolve("app.jar");
+            Path nestedNewerJar = nestedDir.resolve("newer.jar");
+            Files.writeString(topJar, "top", StandardCharsets.UTF_8);
+            Files.writeString(nestedNewerJar, "nested", StandardCharsets.UTF_8);
+            Files.setLastModifiedTime(topJar, FileTime.from(Instant.parse("2026-11-20T10:00:00Z")));
+            Files.setLastModifiedTime(nestedNewerJar, FileTime.from(Instant.parse("2026-11-20T11:00:00Z")));
+
+            Optional<ArtifactInfo> singleLevel = Assert.assertOk(
+                files.findNewestArtifact(tmp, "target/*.jar", Optional.empty()),
+                "single-level target/*.jar succeeds"
+            );
+            Assert.assertEquals(
+                Optional.of(topJar.toAbsolutePath().normalize()),
+                singleLevel.map(ArtifactInfo::path),
+                "target/*.jar does not descend into target/nested/"
+            );
+
+            Optional<ArtifactInfo> recursive = Assert.assertOk(
+                files.findNewestArtifact(tmp, "target/**/*.jar", Optional.empty()),
+                "recursive target/**/*.jar succeeds"
+            );
+            Assert.assertEquals(
+                Optional.of(nestedNewerJar.toAbsolutePath().normalize()),
+                recursive.map(ArtifactInfo::path),
+                "target/**/*.jar descends recursively and finds newer nested jar"
+            );
         } finally {
             deleteRecursively(tmp);
         }
@@ -143,17 +192,21 @@ public final class ProcessPlatformIntegrationTest {
         Assert.assertFalse(scanner.isTcpListening(closedPort, Duration.ofMillis(200)), "closed port not listening");
         Assert.assertEquals(Optional.empty(), Assert.assertOk(scanner.findListener(closedPort), "closed port empty"), "no listener");
 
-        // 4. Pure parser checks for Windows netstat, Linux ss, and POSIX lsof
+        // 4. Pure parser checks for Windows netstat (-ano combined IPv4 + IPv6 + UDP), Linux ss, and POSIX lsof
         String winNetstatSample = """
             Active Connections
               Proto  Local Address          Foreign Address        State           PID
               TCP    0.0.0.0:9001           0.0.0.0:0              LISTENING       4321
               TCP    [::1]:9002             [::]:0                 LISTENING       5432
               TCP    127.0.0.1:9003         127.0.0.1:51000        ESTABLISHED     9999
+              UDP    0.0.0.0:9004           *:*                                    7777
+              UDP    [::]:9005              *:*                                    8888
             """;
         Assert.assertEquals(Optional.of(4321L), OsPortScanner.parseWindowsNetstat(winNetstatSample, 9001).flatMap(PortBinding::pid), "parse Windows IPv4");
         Assert.assertEquals(Optional.of(5432L), OsPortScanner.parseWindowsNetstat(winNetstatSample, 9002).flatMap(PortBinding::pid), "parse Windows IPv6");
         Assert.assertEquals(Optional.empty(), OsPortScanner.parseWindowsNetstat(winNetstatSample, 9003), "ignore ESTABLISHED");
+        Assert.assertEquals(Optional.empty(), OsPortScanner.parseWindowsNetstat(winNetstatSample, 9004), "ignore IPv4 UDP");
+        Assert.assertEquals(Optional.empty(), OsPortScanner.parseWindowsNetstat(winNetstatSample, 9005), "ignore IPv6 UDP");
 
         String ssSample = """
             State   Recv-Q Send-Q Local Address:Port Peer Address:Port Process

@@ -207,7 +207,8 @@ public final class GitShell {
         if (repos.isEmpty()) {
             return Result.ok(Map.of());
         }
-        Instant now = clock.now();
+        Instant start = clock.now();
+        Instant now = start;
         Map<Path, List<String>> servicesByRepo = servicesByRepository(project);
         List<Result<RepositoryStatusRow, DomainError>> results = ParallelBatch.run(
             repos,
@@ -222,6 +223,11 @@ public final class GitShell {
             RepositoryStatusRow row = okVal(res);
             map.put(row.repository().root(), row);
         }
+        long elapsedMs = Math.max(0L, Duration.between(start, clock.now()).toMillis());
+        observer.diagnostic(
+            DiagnosticCategory.DISCOVERY,
+            "git snapshot observed " + map.size() + " repositories (" + elapsedMs + "ms)"
+        );
         return Result.ok(map);
     }
 
@@ -873,7 +879,7 @@ public final class GitShell {
     private Result<RepositoryStatusRow, DomainError> observeRepositoryRow(
         Project project, RepositoryRef repo, List<String> services, Instant now
     ) {
-        Result<RepositoryObservation, DomainError> obsRes = gitReader.observe(repo);
+        Result<RepositoryObservation, DomainError> obsRes = gitReader.observe(repo, observer);
         if (obsRes.isErr()) {
             return obsRes.castError();
         }
