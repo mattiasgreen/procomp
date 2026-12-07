@@ -2,9 +2,10 @@
 
 Architectural and engineering rules for `procomp`. Keep this file short and authoritative.
 
-## Reference Pointers
+## Reference Pointers & Precedence
 
 - **Domain vocabulary:** Read `GLOSSARY.md` before naming types, modules, flags, or output fields; use its canonical terms and avoid listed synonyms.
+- **Architectural decisions & precedence:** Read `docs/adr/` and `CODING_STANDARDS.md` before proposing structural refactors or reviewing code. **`AGENTS.md`, `CODING_STANDARDS.md`, and `docs/adr/` always take precedence over generic agent skill heuristics** (e.g., `/improve-codebase-architecture` or `/code-review`).
 - **v1 behavior & CLI contract:** Read `docs/DESIGN.md` before designing or implementing any command, Discovery flow, Health State rule, Gateway Reconciliation, or state layout.
 - **Config format:** Read `docs/CONFIG_SCHEMA.md` when touching `procomp.json` or `Catalog` (e.g., `service-index.json`) loading; validate strictly and fail fast on unrecognized fields.
 
@@ -12,11 +13,21 @@ Architectural and engineering rules for `procomp`. Keep this file short and auth
 
 - **Start new worktrees from `origin/master`:** Before starting work in a new session or worktree, run `git fetch origin` and check whether `HEAD` is behind `origin/master`. If the branch is clean with no local commits ahead, fast-forward/reset it onto `origin/master` first (local `master` can lag behind merged PRs).
 - **Pure Zero-Dependency Java 25 LTS Runtime (JEP 458):** Keep `src/` 100% JDK 25 standard library only (`record`, `sealed interface`, `ProcessHandle`, `ProcessBuilder`, `java.net.http.HttpClient`, `java.nio.file`) with zero `implementation`/`compileOnly` dependencies and zero committed binaries. End users run the CLI directly from source via `java src/procomp/cli/Procomp.java [args...]` (wrapped by `./procomp` and `procomp.cmd`).
-- **Gradle Dev & Verification Toolchain (Inner vs. Outer Loop):** Gradle caching, parallel builds, and configuration cache are enabled in `gradle.properties`. Always verify from fastest to slowest:
-  - **Inner loop (during edits):** `gradle lint` (incremental compile, Error Prone + NullAway, Spotless) or `gradle fastCheck` (`lint` + parallel `unitTest` covering Levels 1–2, zero OS processes/ports).
-  - **Pre-commit / ticket completion:** `gradle check` (adds sequential `integrationTest` Level 3 + `:verifyJep458` empty-classpath smoke check).
-  - **Outer loop (before merging integration/process/gateway/UI changes):** `gradle outerLoop` (`check` + `:e2e:scenarios:check` + `:e2e:runner:e2eTest` + `:e2e:web-ui:uiE2eTest`; run `:e2e:web-ui:installBrowsers` once to install Playwright Chromium). Never run `:e2e:runner:e2eTest` or `:e2e:web-ui:uiE2eTest` in the inner edit loop.
+- **Pure Vanilla ES6 Web UI (Zero NPM):** Keep `web/` 100% Pure Vanilla ES6 (`<script type="module">`), zero `package.json`, zero `npm`, zero bundlers, zero external CDNs. Use Closure Compiler JSDoc syntax (`!Array<T>`, `?number`, `!Object<string, string>`).
+- **Semantics Before Polish:** Always pass compile, Error Prone/NullAway, SpotBugs/FindSecBugs, PMD, Closure Compiler, ArchUnit, contracts, and tests *before* running `spotlessApply`.
+- **Concentric Verification Rings (Smallest-Scope-First):** Gradle caching, parallel builds, and configuration cache are enabled in `gradle.properties`. Always pass `-q --console=plain` in inner-loop runs and never run Ring 3 E2E suites during active edits:
+  - **Ring 0 (every edit / TDD step):** `./gradlew unitTest --tests "ClassName" -q --console=plain` or `./gradlew lintWebJs -q --console=plain`.
+  - **Ring 1 (feature slice / refactor done):** `./gradlew fastCheck -q --console=plain` (`lint` [Error Prone + NullAway, SpotBugs + FindSecBugs, PMD, Closure JS, Spotless] + parallel `unitTest` covering Levels 1–2, ArchUnit, and HTML/CSS/JS/Docs contracts; zero OS processes/ports).
+  - **Ring 2 (ticket complete / pre-commit):** `./gradlew check -q --console=plain` (adds sequential `integrationTest` Level 3, `:verifyJep458`, `:verifyJar`, `:javadoc`). Run `./gradlew pitest` for core mutation checks.
+  - **Ring 3 (PR open / before merging integration/process/gateway/UI changes):** `./gradlew outerLoop -q --console=plain` (`check` + `:e2e:scenarios:check` + `:e2e:runner:e2eTest` + `:e2e:web-ui:uiE2eTest`; run `:e2e:web-ui:installBrowsers` once to install Playwright Chromium).
   - JEP 458 zero-dependency source launch applies strictly to the **runtime** (`src/`); all testing and verification run through Gradle. See `docs/adr/0001-pure-java-25-jep458.md` and `docs/adr/0003-gradle-dev-toolchain-jep458-runtime.md`.
+
+## First-Pass-Green Cheat-Sheet
+
+- **NullAway:** Never pass/return `null` in `core/`; normalize nullable JDK calls (`Map.get`, `Path.getParent`, `System.getenv`) at `platform/`/`cli/` edges.
+- **SpotBugs / FindSecBugs:** Always pass `Locale.ROOT` (`toLowerCase(Locale.ROOT)`), sanitize `\r`/`\n` before logging dynamic strings, load resources via `MyClass.class.getResourceAsStream(...)`.
+- **Closure JSDoc (`web/*.js`):** Use `!Array<T>`, `!Object<string, T>`, `?number`, `{{ prop: (T|undefined) }=}`, `function(!T): void` — never TS syntax (`T[]`, `Record<>`, `prop?: T`). Narrow `event.target instanceof Node`.
+- **ArchUnit & PMD:** Keep `core/` free of I/O/clocks/logging/`Optional` params/checked exceptions; wrap new credentials/PII in `Secret<T>`/`Pii<T>`; keep cognitive complexity `< 15`.
 
 ## Architecture: Functional Core, Imperative Shell (FCIS + DDD)
 

@@ -634,18 +634,20 @@ public final class OsProcessRunner implements ProcessRunner {
         if (!isWindows) {
             return Files.isRegularFile(base) ? Optional.of(base) : Optional.empty();
         }
-        String fileName = base.getFileName() != null ? base.getFileName().toString().toLowerCase(Locale.ROOT) : "";
+        Path fileNamePath = base.getFileName();
+        if (fileNamePath == null) {
+            return Files.isRegularFile(base) ? Optional.of(base) : Optional.empty();
+        }
+        String fileName = fileNamePath.toString().toLowerCase(Locale.ROOT);
         boolean hasWinExecExt = fileName.endsWith(".exe") || fileName.endsWith(".cmd")
             || fileName.endsWith(".bat") || fileName.endsWith(".com");
-        if (hasWinExecExt && Files.isRegularFile(base)) {
-            return Optional.of(base);
+        if (hasWinExecExt) {
+            return Files.isRegularFile(base) ? Optional.of(base) : Optional.empty();
         }
-        if (!hasWinExecExt) {
-            for (String ext : List.of(".exe", ".cmd", ".bat", ".com")) {
-                Path withExt = base.resolveSibling(base.getFileName() + ext);
-                if (Files.isRegularFile(withExt)) {
-                    return Optional.of(withExt);
-                }
+        for (String ext : List.of(".exe", ".cmd", ".bat", ".com")) {
+            Path withExt = base.resolveSibling(fileNamePath + ext);
+            if (Files.isRegularFile(withExt)) {
+                return Optional.of(withExt);
             }
         }
         return Files.isRegularFile(base) ? Optional.of(base) : Optional.empty();
