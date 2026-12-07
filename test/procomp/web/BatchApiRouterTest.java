@@ -106,6 +106,17 @@ public final class BatchApiRouterTest {
         Assert.assertEquals(200, localResp.statusCode(), "status 200");
         JsonValue.JsonObject localRoot = (JsonValue.JsonObject) Assert.assertOk(Json.parse(localResp.body()), "parse local status");
         Assert.assertEquals("local", ((JsonValue.JsonString) localRoot.get("scope").orElseThrow()).value(), "scope=local");
+        Assert.assertTrue(((JsonValue.JsonBoolean) localRoot.get("gitIncluded").orElseThrow()).value(), "gitIncluded defaults to true");
+
+        // GET /api/status?scope=local&includeGit=false omits git observation and sets gitIncluded=false
+        ApiResponse fastResp = router.handle(new ApiRequest("GET", "/api/status", "scope=local&includeGit=false", getHeaders(), ""));
+        Assert.assertEquals(200, fastResp.statusCode(), "fast status 200");
+        JsonValue.JsonObject fastRoot = (JsonValue.JsonObject) Assert.assertOk(Json.parse(fastResp.body()), "parse fast status");
+        Assert.assertFalse(((JsonValue.JsonBoolean) fastRoot.get("gitIncluded").orElseThrow()).value(), "gitIncluded=false");
+
+        // Invalid includeGit query value returns 400
+        ApiResponse badIncludeGit = router.handle(new ApiRequest("GET", "/api/status", "includeGit=maybe", getHeaders(), ""));
+        Assert.assertEquals(400, badIncludeGit.statusCode(), "invalid includeGit returns 400");
         JsonValue.JsonObject buildInfo = (JsonValue.JsonObject) localRoot.get("buildInfo").orElseThrow();
         Assert.assertFalse(((JsonValue.JsonString) buildInfo.get("commit").orElseThrow()).value().isBlank(), "buildInfo.commit present");
         Assert.assertTrue(buildInfo.get("buildTime").isPresent(), "buildInfo.buildTime key present");

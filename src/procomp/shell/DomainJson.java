@@ -96,6 +96,7 @@ public final class DomainJson {
             sObj.put("healthEndpoint", strOrNull(row.healthEndpoint()));
             sObj.put("healthNote", strOrNull(row.healthNote()));
             sObj.put("buildRun", observedBuildRun(row.build()));
+            sObj.put("repository", strOrNull(row.repository()));
             sObj.put("git", row.git().<JsonValue>map(DomainJson::repositoryStatusRow).orElse(Json.nil()));
             serviceNodes.add(Json.obj(sObj));
         }

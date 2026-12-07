@@ -223,6 +223,14 @@ public final class StatusShell {
      * {@link StatusScope#LOCAL}-routed Services (skipping Discovery/Git work for REMOTE Services).
      */
     public Result<EstateStatus, DomainError> status(Project project, StatusScope scope) {
+        return status(project, scope, true);
+    }
+
+    /**
+     * Collects a read-only snapshot scoped to {@code scope}, optionally skipping local Git
+     * Repository observation ({@code includeGit = false}) for fast Process/Gateway Discovery refreshes.
+     */
+    public Result<EstateStatus, DomainError> status(Project project, StatusScope scope, boolean includeGit) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(scope, "scope must not be null");
 
@@ -246,8 +254,8 @@ public final class StatusShell {
             serviceList = allServices;
         }
 
-        // Causal snapshot ordering: read Managed Process records BEFORE scanning OS ports,
-        // and only scan ports for Services with no managed record, preventing stop-vs-status CONFLICT races.
+        // Causal snapshot ordering: read Managed Process records (Services + Gateway) BEFORE scanning OS ports,
+        // and only scan ports for targets with no managed record, preventing stop-vs-status CONFLICT races.
         Result<Map<String, Optional<ManagedProcessRecord>>, DomainError> managedRes =
             processShell.readManagedServiceRecords(project);
         if (managedRes.isErr()) {
@@ -256,15 +264,30 @@ public final class StatusShell {
         Map<String, Optional<ManagedProcessRecord>> managedRecords =
             ((Result.Ok<Map<String, Optional<ManagedProcessRecord>>, DomainError>) managedRes).value();
 
+        Optional<ManagedProcessRecord> managedGatewayRecord = Optional.empty();
+        if (project.gateway().isPresent()) {
+            Result<Optional<ManagedProcessRecord>, DomainError> gwRecRes = gatewayShell.readManagedRecord(project);
+            if (gwRecRes.isErr()) {
+                return gwRecRes.castError();
+            }
+            managedGatewayRecord = ((Result.Ok<Optional<ManagedProcessRecord>, DomainError>) gwRecRes).value();
+        }
+
         List<ServiceDefinition> unmanagedServices = new ArrayList<>();
         for (ServiceDefinition service : serviceList) {
             if (managedRecords.getOrDefault(service.name(), Optional.empty()).isEmpty()) {
                 unmanagedServices.add(service);
             }
         }
+        Optional<Integer> unmanagedGatewayPort =
+            project.gateway().isPresent() && managedGatewayRecord.isEmpty()
+                ? Optional.of(project.gateway().get().port())
+                : Optional.empty();
 
         List<procomp.core.project.RepositoryRef> scopedRepos;
-        if (scope == StatusScope.LOCAL) {
+        if (!includeGit) {
+            scopedRepos = List.of();
+        } else if (scope == StatusScope.LOCAL) {
             java.util.Set<java.nio.file.Path> seenRoots = new java.util.LinkedHashSet<>();
             List<procomp.core.project.RepositoryRef> localRepos = new ArrayList<>();
             for (ServiceDefinition svc : serviceList) {
@@ -277,20 +300,27 @@ public final class StatusShell {
             scopedRepos = project.repositories();
         }
 
-        // Overlap independent OS/Git snapshots concurrently on virtual threads
+        // Overlap independent OS/Git/GitHooks snapshots concurrently on virtual threads
         Map<Integer, PortBinding> portSnapshot;
         Map<Long, ProcessMemory> memorySnapshot;
         Optional<HostMemory> hostMemory;
         Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot;
+        Optional<GitHooksReport> gitHooksReport = Optional.empty();
         try (ExecutorService snapExec = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Result<Map<Integer, PortBinding>, DomainError>> portFuture =
-                snapExec.submit(() -> processShell.snapshotServicePorts(project, unmanagedServices));
+                snapExec.submit(() -> processShell.snapshotServicePorts(project, unmanagedServices, unmanagedGatewayPort));
             Future<Map<Long, ProcessMemory>> memoryFuture =
                 snapExec.submit(processShell::snapshotProcessMemory);
             Future<Optional<HostMemory>> hostMemoryFuture =
                 snapExec.submit(processShell::snapshotHostMemory);
             Optional<Future<Result<Map<java.nio.file.Path, GitShell.RepositoryStatusRow>, DomainError>>> repoFuture =
-                gitShell.map(gs -> snapExec.submit(() -> gs.snapshotRepositories(project, scopedRepos)));
+                includeGit
+                    ? gitShell.map(gs -> snapExec.submit(() -> gs.snapshotRepositories(project, scopedRepos)))
+                    : Optional.empty();
+            Optional<Future<Result<GitHooksReport, DomainError>>> gitHooksFuture =
+                gitHooksShell.isPresent() && project.git().flatMap(g -> g.hooks()).isPresent()
+                    ? Optional.of(snapExec.submit(() -> gitHooksShell.get().statusForEstate(project)))
+                    : Optional.empty();
 
             Result<Map<Integer, PortBinding>, DomainError> portSnapRes = portFuture.get();
             if (portSnapRes.isErr()) {
@@ -309,6 +339,13 @@ public final class StatusShell {
             } else {
                 repoSnapshot = Map.of();
             }
+            if (gitHooksFuture.isPresent()) {
+                Result<GitHooksReport, DomainError> hooksRes = gitHooksFuture.get().get();
+                if (hooksRes instanceof Result.Err<GitHooksReport, DomainError>(DomainError err)) {
+                    return Result.err(err);
+                }
+                gitHooksReport = Optional.of(((Result.Ok<GitHooksReport, DomainError>) hooksRes).value());
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Result.err(DomainError.of("STATUS_INTERRUPTED", "Interrupted while collecting snapshots"));
@@ -326,19 +363,33 @@ public final class StatusShell {
             ));
         }
         final Map<java.nio.file.Path, GitShell.RepositoryStatusRow> finalRepoSnapshot = repoSnapshot;
+        final Optional<ManagedProcessRecord> finalManagedGatewayRecord = managedGatewayRecord;
+        final Map<Integer, PortBinding> finalPortSnapshot = portSnapshot;
+        final Map<Long, ProcessMemory> finalMemorySnapshot = memorySnapshot;
 
         Instant now = clock.now();
         List<ServiceStatusRow> rows = new ArrayList<>(serviceList.size());
-        if (serviceList.size() <= 1) {
+        GatewaySummary gatewaySummary = GatewaySummary.notConfigured();
+        boolean hasGateway = project.gateway().isPresent();
+        int totalTasks = serviceList.size() + (hasGateway ? 1 : 0);
+        if (totalTasks <= 1) {
             for (ServiceDefinition service : serviceList) {
                 Optional<ManagedProcessRecord> managedRecord =
                     managedRecords.getOrDefault(service.name(), Optional.empty());
                 Result<ServiceStatusRow, DomainError> rowRes =
-                    discoverServiceRow(project, service, routing, managedRecord, portSnapshot, memorySnapshot, finalRepoSnapshot, now);
+                    discoverServiceRow(project, service, routing, managedRecord, finalPortSnapshot, finalMemorySnapshot, finalRepoSnapshot, now);
                 if (rowRes.isErr()) {
                     return rowRes.castError();
                 }
                 rows.add(((Result.Ok<ServiceStatusRow, DomainError>) rowRes).value());
+            }
+            if (hasGateway) {
+                Result<GatewayStatusReport, DomainError> gwRes =
+                    gatewayShell.statusWithMemory(project, routing, finalMemorySnapshot, finalManagedGatewayRecord, finalPortSnapshot);
+                if (gwRes instanceof Result.Err<GatewayStatusReport, DomainError>(DomainError err)) {
+                    return Result.err(err);
+                }
+                gatewaySummary = GatewaySummary.of(((Result.Ok<GatewayStatusReport, DomainError>) gwRes).value());
             }
         } else {
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -347,15 +398,27 @@ public final class StatusShell {
                     Optional<ManagedProcessRecord> managedRecord =
                         managedRecords.getOrDefault(service.name(), Optional.empty());
                     futures.add(executor.submit(() ->
-                        discoverServiceRow(project, service, routing, managedRecord, portSnapshot, memorySnapshot, finalRepoSnapshot, now)
+                        discoverServiceRow(project, service, routing, managedRecord, finalPortSnapshot, finalMemorySnapshot, finalRepoSnapshot, now)
                     ));
                 }
+                Optional<Future<Result<GatewayStatusReport, DomainError>>> gatewayFuture = hasGateway
+                    ? Optional.of(executor.submit(() ->
+                        gatewayShell.statusWithMemory(project, routing, finalMemorySnapshot, finalManagedGatewayRecord, finalPortSnapshot)))
+                    : Optional.empty();
+
                 for (Future<Result<ServiceStatusRow, DomainError>> future : futures) {
                     Result<ServiceStatusRow, DomainError> rowRes = future.get();
                     if (rowRes.isErr()) {
                         return rowRes.castError();
                     }
                     rows.add(((Result.Ok<ServiceStatusRow, DomainError>) rowRes).value());
+                }
+                if (gatewayFuture.isPresent()) {
+                    Result<GatewayStatusReport, DomainError> gwRes = gatewayFuture.get().get();
+                    if (gwRes instanceof Result.Err<GatewayStatusReport, DomainError>(DomainError err)) {
+                        return Result.err(err);
+                    }
+                    gatewaySummary = GatewaySummary.of(((Result.Ok<GatewayStatusReport, DomainError>) gwRes).value());
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -375,25 +438,7 @@ public final class StatusShell {
             }
         }
 
-        GatewaySummary gatewaySummary = GatewaySummary.notConfigured();
-        if (project.gateway().isPresent()) {
-            Result<GatewayStatusReport, DomainError> gwRes = gatewayShell.statusWithMemory(project, routing, memorySnapshot);
-            if (gwRes instanceof Result.Err<GatewayStatusReport, DomainError>(DomainError err)) {
-                return Result.err(err);
-            }
-            gatewaySummary = GatewaySummary.of(((Result.Ok<GatewayStatusReport, DomainError>) gwRes).value());
-        }
-
-        Optional<ProcompProcessMemory> procompMemory = resolveProcompMemory(memorySnapshot);
-
-        Optional<GitHooksReport> gitHooksReport = Optional.empty();
-        if (gitHooksShell.isPresent() && project.git().flatMap(g -> g.hooks()).isPresent()) {
-            Result<GitHooksReport, DomainError> hooksRes = gitHooksShell.get().statusForEstate(project);
-            if (hooksRes instanceof Result.Err<GitHooksReport, DomainError>(DomainError err)) {
-                return Result.err(err);
-            }
-            gitHooksReport = Optional.of(((Result.Ok<GitHooksReport, DomainError>) hooksRes).value());
-        }
+        Optional<ProcompProcessMemory> procompMemory = resolveProcompMemory(finalMemorySnapshot);
 
         return Result.ok(new EstateStatus(project.name(), gatewaySummary, rows, gitHooksReport, procompMemory, hostMemory));
     }
@@ -447,6 +492,7 @@ public final class StatusShell {
         }
 
         ProcessMemory memory = processShell.resolveProcessMemory(disc, memorySnapshot);
+        Optional<String> repositoryName = service.repository().map(procomp.core.project.RepositoryRef::name);
         Optional<GitShell.RepositoryStatusRow> gitRow = service.repository()
             .map(ref -> repoSnapshot.get(ref.root()));
 
@@ -466,6 +512,7 @@ public final class StatusShell {
             disc.healthEndpoint(),
             healthNote,
             buildRun,
+            repositoryName,
             gitRow
         ));
     }
@@ -603,6 +650,7 @@ public final class StatusShell {
         Optional<String> healthEndpoint,
         Optional<String> healthNote,
         ObservedBuildRun build,
+        Optional<String> repository,
         Optional<GitShell.RepositoryStatusRow> git
     ) {
         public ServiceStatusRow(
@@ -623,6 +671,7 @@ public final class StatusShell {
                 service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
                 healthEndpoint, healthNote,
                 new ObservedBuildRun(BuildDisplayState.NO_BUILDER, Optional.empty(), Optional.empty()),
+                Optional.empty(),
                 Optional.empty()
             );
         }
@@ -644,7 +693,7 @@ public final class StatusShell {
         ) {
             this(
                 service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
-                healthEndpoint, healthNote, build, Optional.empty()
+                healthEndpoint, healthNote, build, Optional.empty(), Optional.empty()
             );
         }
 
@@ -667,7 +716,31 @@ public final class StatusShell {
         ) {
             this(
                 service, route, ownership, provenance, health, port, pid, startedAt, uptime, rssBytes, Optional.empty(), stale,
-                healthEndpoint, healthNote, build, git
+                healthEndpoint, healthNote, build, git.map(g -> g.repository().name()), git
+            );
+        }
+
+        public ServiceStatusRow(
+            String service,
+            Route route,
+            Ownership ownership,
+            Optional<String> provenance,
+            HealthState health,
+            Optional<Integer> port,
+            Optional<Long> pid,
+            Optional<Instant> startedAt,
+            Optional<Duration> uptime,
+            Optional<Long> rssBytes,
+            Optional<Long> privateBytes,
+            boolean stale,
+            Optional<String> healthEndpoint,
+            Optional<String> healthNote,
+            ObservedBuildRun build,
+            Optional<GitShell.RepositoryStatusRow> git
+        ) {
+            this(
+                service, route, ownership, provenance, health, port, pid, startedAt, uptime, rssBytes, privateBytes, stale,
+                healthEndpoint, healthNote, build, git.map(g -> g.repository().name()), git
             );
         }
 
@@ -688,6 +761,7 @@ public final class StatusShell {
             Objects.requireNonNull(healthEndpoint, "healthEndpoint must not be null");
             Objects.requireNonNull(healthNote, "healthNote must not be null");
             Objects.requireNonNull(build, "build must not be null");
+            Objects.requireNonNull(repository, "repository must not be null");
             Objects.requireNonNull(git, "git must not be null");
         }
     }

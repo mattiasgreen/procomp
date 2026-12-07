@@ -28,6 +28,7 @@ public final class GitEngineTest {
             # branch.head feature/pricing
             # branch.upstream origin/feature/pricing
             # branch.ab +2 -5
+            # stash 3
             1 M. N... 100644 100644 100644 abc def src/Main.java
             1 .M N... 100644 100644 100644 abc def src/Other.java
             1 MM N... 100644 100644 100644 abc def src/Both.java
@@ -41,6 +42,7 @@ public final class GitEngineTest {
         Assert.assertEquals(2, parsed.stagedCount(), "staged count (M. + MM)");
         Assert.assertEquals(2, parsed.unstagedCount(), "unstaged count (.M + MM)");
         Assert.assertEquals(1, parsed.untrackedCount(), "untracked count");
+        Assert.assertEquals(3, parsed.stashCount(), "stash count parsed from # stash");
 
         String detached = """
             # branch.oid a1b2c3d4e5f6789012345678901234567890abcd
@@ -49,6 +51,7 @@ public final class GitEngineTest {
         GitOutputParser.ParsedStatus detachedParsed = GitOutputParser.parseStatusPorcelainV2(detached);
         Assert.assertEquals(new RepositoryObservation.HeadState.Detached("a1b2c3d"), detachedParsed.head(), "detached short sha");
         Assert.assertEquals(Optional.empty(), detachedParsed.upstream(), "detached has no upstream");
+        Assert.assertEquals(0, detachedParsed.stashCount(), "absent # stash defaults to 0");
     }
 
     public static void testParsesAndDeduplicatesBranchesOrderedByCommitterDateDesc() {

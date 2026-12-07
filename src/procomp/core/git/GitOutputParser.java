@@ -27,8 +27,21 @@ public final class GitOutputParser {
         int behind,
         int stagedCount,
         int unstagedCount,
-        int untrackedCount
-    ) {}
+        int untrackedCount,
+        int stashCount
+    ) {
+        public ParsedStatus(
+            RepositoryObservation.HeadState head,
+            Optional<String> upstream,
+            int ahead,
+            int behind,
+            int stagedCount,
+            int unstagedCount,
+            int untrackedCount
+        ) {
+            this(head, upstream, ahead, behind, stagedCount, unstagedCount, untrackedCount, 0);
+        }
+    }
 
     public static ParsedStatus parseStatusPorcelainV2(String stdout) {
         String oid = "";
@@ -39,6 +52,7 @@ public final class GitOutputParser {
         int staged = 0;
         int unstaged = 0;
         int untracked = 0;
+        int stashCount = 0;
 
         if (stdout != null && !stdout.isEmpty()) {
             for (String line : stdout.lines().toList()) {
@@ -60,6 +74,8 @@ public final class GitOutputParser {
                         ahead = parseSignedCount(parts[0]);
                         behind = parseSignedCount(parts[1]);
                     }
+                } else if (line.startsWith("# stash ")) {
+                    stashCount = parseNonNegativeCount(line.substring("# stash ".length()).trim());
                 } else if (line.startsWith("1 ") || line.startsWith("2 ") || line.startsWith("u ")) {
                     // Format: "<type> <XY> ..."
                     if (line.length() >= 4) {
@@ -86,7 +102,7 @@ public final class GitOutputParser {
             head = new RepositoryObservation.HeadState.Branch(branchHead);
         }
 
-        return new ParsedStatus(head, upstream, ahead, behind, staged, unstaged, untracked);
+        return new ParsedStatus(head, upstream, ahead, behind, staged, unstaged, untracked, stashCount);
     }
 
     /**
@@ -197,6 +213,15 @@ public final class GitOutputParser {
         try {
             int val = Integer.parseInt(token);
             return Math.abs(val);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static int parseNonNegativeCount(String token) {
+        try {
+            int val = Integer.parseInt(token);
+            return Math.max(0, val);
         } catch (NumberFormatException e) {
             return 0;
         }

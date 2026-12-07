@@ -129,12 +129,22 @@ public final class ProcessShell {
         Project project,
         List<ServiceDefinition> services
     ) {
+        return snapshotServicePorts(project, services, Optional.empty());
+    }
+
+    Result<Map<Integer, PortBinding>, DomainError> snapshotServicePorts(
+        Project project,
+        List<ServiceDefinition> services,
+        Optional<Integer> extraPort
+    ) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(services, "services must not be null");
+        Objects.requireNonNull(extraPort, "extraPort must not be null");
         Set<Integer> ports = new LinkedHashSet<>();
         for (ServiceDefinition service : services) {
             service.port().ifPresent(ports::add);
         }
+        extraPort.ifPresent(ports::add);
         if (ports.isEmpty()) {
             return Result.ok(Map.of());
         }
