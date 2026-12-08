@@ -10,7 +10,7 @@ import procomp.core.process.HealthState;
 import procomp.core.process.HostMemory;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.Ownership;
-import procomp.core.process.PortBinding;
+import procomp.core.process.PortSnapshot;
 import procomp.core.process.ProcessMemory;
 import procomp.core.project.Project;
 import procomp.core.project.ServiceDefinition;
@@ -273,14 +273,14 @@ public final class StatusShell {
             managedGatewayRecord = ((Result.Ok<Optional<ManagedProcessRecord>, DomainError>) gwRecRes).value();
         }
 
-        List<ServiceDefinition> unmanagedServices = new ArrayList<>();
+        List<ServiceDefinition> portScanServices = new ArrayList<>();
         for (ServiceDefinition service : serviceList) {
-            if (managedRecords.getOrDefault(service.name(), Optional.empty()).isEmpty()) {
-                unmanagedServices.add(service);
+            if (processShell.needsPortScan(managedRecords.getOrDefault(service.name(), Optional.empty()))) {
+                portScanServices.add(service);
             }
         }
-        Optional<Integer> unmanagedGatewayPort =
-            project.gateway().isPresent() && managedGatewayRecord.isEmpty()
+        Optional<Integer> portScanGatewayPort =
+            project.gateway().isPresent() && processShell.needsPortScan(managedGatewayRecord)
                 ? Optional.of(project.gateway().get().port())
                 : Optional.empty();
 
@@ -301,14 +301,14 @@ public final class StatusShell {
         }
 
         // Overlap independent OS/Git/GitHooks snapshots concurrently on virtual threads
-        Map<Integer, PortBinding> portSnapshot;
+        PortSnapshot portSnapshot;
         Map<Long, ProcessMemory> memorySnapshot;
         Optional<HostMemory> hostMemory;
         Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot;
         Optional<GitHooksReport> gitHooksReport = Optional.empty();
         try (ExecutorService snapExec = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<Result<Map<Integer, PortBinding>, DomainError>> portFuture =
-                snapExec.submit(() -> processShell.snapshotServicePorts(project, unmanagedServices, unmanagedGatewayPort));
+            Future<Result<PortSnapshot, DomainError>> portFuture =
+                snapExec.submit(() -> processShell.snapshotServicePorts(project, portScanServices, portScanGatewayPort));
             Future<Map<Long, ProcessMemory>> memoryFuture =
                 snapExec.submit(processShell::snapshotProcessMemory);
             Future<Optional<HostMemory>> hostMemoryFuture =
@@ -322,11 +322,11 @@ public final class StatusShell {
                     ? Optional.of(snapExec.submit(() -> gitHooksShell.get().statusForEstate(project)))
                     : Optional.empty();
 
-            Result<Map<Integer, PortBinding>, DomainError> portSnapRes = portFuture.get();
+            Result<PortSnapshot, DomainError> portSnapRes = portFuture.get();
             if (portSnapRes.isErr()) {
                 return portSnapRes.castError();
             }
-            portSnapshot = ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
+            portSnapshot = ((Result.Ok<PortSnapshot, DomainError>) portSnapRes).value();
             memorySnapshot = memoryFuture.get();
             hostMemory = hostMemoryFuture.get();
             if (repoFuture.isPresent()) {
@@ -364,7 +364,7 @@ public final class StatusShell {
         }
         final Map<java.nio.file.Path, GitShell.RepositoryStatusRow> finalRepoSnapshot = repoSnapshot;
         final Optional<ManagedProcessRecord> finalManagedGatewayRecord = managedGatewayRecord;
-        final Map<Integer, PortBinding> finalPortSnapshot = portSnapshot;
+        final PortSnapshot finalPortSnapshot = portSnapshot;
         final Map<Long, ProcessMemory> finalMemorySnapshot = memorySnapshot;
 
         Instant now = clock.now();
@@ -461,7 +461,7 @@ public final class StatusShell {
         ServiceDefinition service,
         RoutingTable routing,
         Optional<ManagedProcessRecord> managedRecord,
-        Map<Integer, PortBinding> portSnapshot,
+        PortSnapshot portSnapshot,
         Map<Long, ProcessMemory> memorySnapshot,
         Map<java.nio.file.Path, GitShell.RepositoryStatusRow> repoSnapshot,
         Instant now

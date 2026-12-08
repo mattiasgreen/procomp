@@ -616,6 +616,81 @@ public final class StatusShellTest {
         Assert.assertTrue(ordersFull.git().isPresent(), "orders git observation present when includeGit=true");
     }
 
+    public static void testStatusBatchesPortScanForMultipleOrphanedDeadManagedRecordsWithoutNPlusOneScans() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadRichProject(root, "sec");
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-11-20T12:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        var httpClient = new FakeHttpClient();
+        var projectFiles = new FakeProjectFiles();
+
+        // Seed dead/orphaned Managed records on orders (9001), billing (9002), payments (9003), and gateway (8080)
+        // as would happen after a machine reboot.
+        for (String svc : List.of("orders", "billing", "payments")) {
+            Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.service(svc), new ManagedProcessRecord.Running(
+                4000L + svc.length(), clock.now().minusSeconds(3600), List.of("java", "-jar", svc + ".jar"),
+                Optional.empty(), stateStore.logPath("acme", ProcessKey.service(svc), false),
+                stateStore.logPath("acme", ProcessKey.service(svc), true)
+            )), "seed dead managed record for " + svc);
+        }
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.gateway(), new ManagedProcessRecord.Running(
+            4999L, clock.now().minusSeconds(3600), List.of("java", "-jar", "wiremock.jar"),
+            Optional.empty(), stateStore.logPath("acme", ProcessKey.gateway(), false),
+            stateStore.logPath("acme", ProcessKey.gateway(), true)
+        )), "seed dead managed gateway record");
+
+        // User started orders from IDE on port 9001 (PID 7777); billing & payments remain free
+        processRunner.registerProcess(new ObservedProcess(
+            7777L, true, Optional.of(clock.now()), Optional.of("java -jar orders.jar"),
+            List.of(), List.of(new ParentProcess(2200L, Optional.of("idea64.exe"), Optional.of("idea64.exe"))),
+            Optional.empty(), Optional.of("java")
+        ));
+        httpClient.stubGet(URI.create("http://127.0.0.1:9001/actuator/health"), 200, "UP");
+
+        final int[] batchCalls = {0};
+        final int[] singleCalls = {0};
+        final java.util.Set<Integer> scannedPorts = new java.util.LinkedHashSet<>();
+        procomp.shell.ports.PortScanner trackingScanner = new procomp.shell.ports.PortScanner() {
+            @Override
+            public boolean isTcpListening(int port, Duration timeout) {
+                return port == 9001;
+            }
+            @Override
+            public Result<Optional<procomp.core.process.PortBinding>, DomainError> findListener(int port) {
+                singleCalls[0]++;
+                return Result.ok(Optional.empty());
+            }
+            @Override
+            public Result<Map<Integer, procomp.core.process.PortBinding>, DomainError> findListeners(java.util.Set<Integer> ports) {
+                batchCalls[0]++;
+                scannedPorts.addAll(ports);
+                if (ports.contains(9001)) {
+                    return Result.ok(Map.of(9001, new procomp.core.process.PortBinding(9001, Optional.of(7777L), "127.0.0.1:9001")));
+                }
+                return Result.ok(Map.of());
+            }
+        };
+
+        StatusShell statusShell = new StatusShell(stateStore, processRunner, trackingScanner, httpClient, projectFiles, clock);
+        StatusShell.EstateStatus estate = Assert.assertOk(statusShell.status(project), "status succeeds");
+
+        Assert.assertEquals(1, batchCalls[0], "single batch port scan covers all orphaned dead managed records");
+        Assert.assertEquals(0, singleCalls[0], "zero N+1 single-port findListener calls");
+        Assert.assertTrue(scannedPorts.containsAll(List.of(9001, 9002, 9003, 8080)), "all dead managed ports included in batch scan");
+
+        Map<String, StatusShell.ServiceStatusRow> byName = new LinkedHashMap<>();
+        for (StatusShell.ServiceStatusRow row : estate.services()) {
+            byName.put(row.service(), row);
+        }
+        Assert.assertEquals(Ownership.UNMANAGED, byName.get("orders").ownership(), "orders IDE listener supersedes dead record");
+        Assert.assertEquals(HealthState.HEALTHY, byName.get("orders").health(), "orders IDE is HEALTHY");
+        Assert.assertEquals(Ownership.MANAGED, byName.get("billing").ownership(), "billing with free port remains MANAGED");
+        Assert.assertEquals(HealthState.CRASHED, byName.get("billing").health(), "billing with free port remains CRASHED");
+        Assert.assertEquals(Ownership.MANAGED, estate.gateway().report().orElseThrow().discovery().ownership(), "gateway with free port remains MANAGED");
+        Assert.assertEquals(HealthState.CRASHED, estate.gateway().report().orElseThrow().discovery().health(), "gateway with free port remains CRASHED");
+    }
+
     private static Project loadRichProject(Path root, String secret) {
         var configSource = new InMemoryConfigSource(root)
             .withEnv("ESTATE_SECRET", secret)

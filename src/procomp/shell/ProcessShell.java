@@ -12,7 +12,7 @@ import procomp.core.process.InspectionReport;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
-import procomp.core.process.PortBinding;
+import procomp.core.process.PortSnapshot;
 import procomp.core.process.ProcessMemory;
 import procomp.core.process.ProcessPlanner;
 import procomp.core.process.ProcessState;
@@ -125,14 +125,18 @@ public final class ProcessShell {
         return Result.ok(records);
     }
 
-    Result<Map<Integer, PortBinding>, DomainError> snapshotServicePorts(
+    boolean needsPortScan(Optional<ManagedProcessRecord> managedRecord) {
+        return lifecycle.needsPortScan(managedRecord);
+    }
+
+    Result<PortSnapshot, DomainError> snapshotServicePorts(
         Project project,
         List<ServiceDefinition> services
     ) {
         return snapshotServicePorts(project, services, Optional.empty());
     }
 
-    Result<Map<Integer, PortBinding>, DomainError> snapshotServicePorts(
+    Result<PortSnapshot, DomainError> snapshotServicePorts(
         Project project,
         List<ServiceDefinition> services,
         Optional<Integer> extraPort
@@ -146,7 +150,7 @@ public final class ProcessShell {
         }
         extraPort.ifPresent(ports::add);
         if (ports.isEmpty()) {
-            return Result.ok(Map.of());
+            return Result.ok(PortSnapshot.NONE);
         }
         return lifecycle.snapshotPorts(ports);
     }
@@ -191,14 +195,14 @@ public final class ProcessShell {
         Project project,
         String serviceName,
         Optional<ManagedProcessRecord> preReadManagedRecord,
-        Map<Integer, PortBinding> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         Objects.requireNonNull(project, "project must not be null");
         Optional<ServiceDefinition> svcOpt = requireService(project, serviceName);
         if (svcOpt.isEmpty()) {
             return Result.err(unknownServiceError(project, serviceName));
         }
-        return lifecycle.discoverService(project.name(), svcOpt.get(), preReadManagedRecord, Optional.of(portSnapshot))
+        return lifecycle.discoverService(project.name(), svcOpt.get(), preReadManagedRecord, portSnapshot)
             .map(DiscoveryContext::discovery);
     }
 
@@ -426,7 +430,7 @@ public final class ProcessShell {
                 continue;
             }
             Result<DiscoveryContext, DomainError> discRes =
-                lifecycle.discoverService(project.name(), svc, recOpt, Optional.empty());
+                lifecycle.discoverService(project.name(), svc, recOpt, PortSnapshot.NONE);
             if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
@@ -485,7 +489,8 @@ public final class ProcessShell {
                     ? "All Managed services + Gateway (" + targets.size() + " services)"
                     : "All Managed services (" + targets.size() + " services)";
 
-        // Causal snapshot ordering: read Managed records first, then single batch port snapshot for unmanaged targets
+        // Causal snapshot ordering: read Managed records first, then single batch port snapshot for
+        // targets without a live Managed process (unmanaged or orphaned dead Managed records).
         Result<Map<String, Optional<ManagedProcessRecord>>, DomainError> managedRes =
             readManagedServiceRecords(project);
         if (managedRes.isErr()) {
@@ -494,18 +499,18 @@ public final class ProcessShell {
         Map<String, Optional<ManagedProcessRecord>> managedRecords =
             ((Result.Ok<Map<String, Optional<ManagedProcessRecord>>, DomainError>) managedRes).value();
 
-        List<ServiceDefinition> unmanagedTargets = new ArrayList<>();
+        List<ServiceDefinition> portScanTargets = new ArrayList<>();
         for (ServiceDefinition svc : targets) {
-            if (managedRecords.getOrDefault(svc.name(), Optional.empty()).isEmpty()) {
-                unmanagedTargets.add(svc);
+            if (lifecycle.needsPortScan(managedRecords.getOrDefault(svc.name(), Optional.empty()))) {
+                portScanTargets.add(svc);
             }
         }
-        Result<Map<Integer, PortBinding>, DomainError> portSnapRes = snapshotServicePorts(project, unmanagedTargets);
+        Result<PortSnapshot, DomainError> portSnapRes = snapshotServicePorts(project, portScanTargets);
         if (portSnapRes.isErr()) {
             return portSnapRes.castError();
         }
-        Map<Integer, PortBinding> portSnapshot =
-            ((Result.Ok<Map<Integer, PortBinding>, DomainError>) portSnapRes).value();
+        PortSnapshot portSnapshot =
+            ((Result.Ok<PortSnapshot, DomainError>) portSnapRes).value();
 
         List<Result<StopServiceOutcome, TargetFailure>> rawStopResults;
         try {

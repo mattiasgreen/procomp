@@ -11,7 +11,7 @@ import procomp.core.gateway.WireMockMapping;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthState;
 import procomp.core.process.ManagedProcessRecord;
-import procomp.core.process.PortBinding;
+import procomp.core.process.PortSnapshot;
 import procomp.core.process.ProcessMemory;
 import procomp.core.project.GatewayDefinition;
 import procomp.core.project.Project;
@@ -293,7 +293,7 @@ public final class GatewayShell {
         RoutingTable routing,
         Map<Long, ProcessMemory> memorySnapshot,
         Optional<ManagedProcessRecord> preReadManagedRecord,
-        Map<Integer, PortBinding> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         Objects.requireNonNull(project, "project must not be null");
         Objects.requireNonNull(routing, "routing must not be null");
@@ -308,7 +308,7 @@ public final class GatewayShell {
         GatewayDefinition gateway = ((Result.Ok<GatewayDefinition, DomainError>) gwRes).value();
 
         Result<DiscoveryContext, DomainError> discRes =
-            lifecycle.discoverGateway(project.name(), gateway, preReadManagedRecord, Optional.of(portSnapshot));
+            lifecycle.discoverGateway(project.name(), gateway, preReadManagedRecord, portSnapshot);
         if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
             return Result.err(err);
         }
