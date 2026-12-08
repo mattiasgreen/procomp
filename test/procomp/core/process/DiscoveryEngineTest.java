@@ -44,11 +44,7 @@ public final class DiscoveryEngineTest {
         // Even right after start, HTTP 200 yields HEALTHY (never assumes STARTING)
         DiscoveryResult healthyFresh = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(record),
-            Optional.empty(),
-            Optional.of(aliveProc),
-            new HealthCheck.HttpResult(200, "OK"),
-            Optional.of(T0),
+            new DiscoveryEvidence.ManagedAlive(record, aliveProc, new HealthCheck.HttpResult(200, "OK"), Optional.of(T0)),
             T2
         ));
         Assert.assertEquals("orders", healthyFresh.target(), "target name");
@@ -62,11 +58,12 @@ public final class DiscoveryEngineTest {
         // HTTP 503 while alive yields STARTING, and newer artifact timestamp yields stale=true
         DiscoveryResult startingStale = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(record),
-            Optional.empty(),
-            Optional.of(aliveProc),
-            new HealthCheck.HttpResult(503, "Service Unavailable"),
-            Optional.of(T2),
+            new DiscoveryEvidence.ManagedAlive(
+                record,
+                aliveProc,
+                new HealthCheck.HttpResult(503, "Service Unavailable"),
+                Optional.of(T2)
+            ),
             T2
         ));
         Assert.assertEquals(Ownership.MANAGED, startingStale.ownership(), "still MANAGED");
@@ -91,14 +88,10 @@ public final class DiscoveryEngineTest {
             target.stderrLog()
         );
 
-        // Even if some unrelated port listener exists, recorded Managed PID takes priority -> CRASHED
+        // Dead recorded Managed PID with no live port listener -> CRASHED (no uptime, never stale)
         DiscoveryResult crashed = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(record),
-            Optional.of(new PortBinding(9001, Optional.of(9999L), "127.0.0.1:9001")),
-            Optional.empty(),
-            new HealthCheck.HttpResult(200, "OK"),
-            Optional.of(T2),
+            new DiscoveryEvidence.ManagedDead(record),
             T2
         ));
         Assert.assertEquals(Ownership.MANAGED, crashed.ownership(), "recorded managed process keeps MANAGED ownership");
@@ -142,11 +135,12 @@ public final class DiscoveryEngineTest {
         // 1. Alive within 15s termination window -> MANAGED / STOPPING (even when health check fails)
         DiscoveryResult midStop = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(stopping),
-            Optional.empty(),
-            Optional.of(aliveProc),
-            new HealthCheck.HttpFailure("Connection refused"),
-            Optional.of(T2),
+            new DiscoveryEvidence.ManagedAlive(
+                stopping,
+                aliveProc,
+                new HealthCheck.HttpFailure("Connection refused"),
+                Optional.of(T2)
+            ),
             T1.plusSeconds(5)
         ));
         Assert.assertEquals(Ownership.MANAGED, midStop.ownership(), "stopping process is MANAGED");
@@ -159,11 +153,12 @@ public final class DiscoveryEngineTest {
         // 2. Alive past termination window -> self-heals back to normal HEALTHY/STARTING
         DiscoveryResult expiredHealthy = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(stopping),
-            Optional.empty(),
-            Optional.of(aliveProc),
-            new HealthCheck.HttpResult(200, "OK"),
-            Optional.of(T0),
+            new DiscoveryEvidence.ManagedAlive(
+                stopping,
+                aliveProc,
+                new HealthCheck.HttpResult(200, "OK"),
+                Optional.of(T0)
+            ),
             T1.plus(DiscoveryEngine.DEFAULT_TERMINATION_WINDOW)
         ));
         Assert.assertEquals(Ownership.MANAGED, expiredHealthy.ownership(), "expired stopping remains MANAGED");
@@ -173,11 +168,7 @@ public final class DiscoveryEngineTest {
         // 3. Dead with Stopping record -> NONE / STOPPED (not CRASHED!)
         DiscoveryResult exitedCleanly = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(stopping),
-            Optional.empty(),
-            Optional.empty(),
-            HealthCheck.None.INSTANCE,
-            Optional.of(T2),
+            new DiscoveryEvidence.ManagedDead(stopping),
             T1.plusSeconds(2)
         ));
         Assert.assertEquals(Ownership.NONE, exitedCleanly.ownership(), "dead stopping process is NONE");
@@ -213,11 +204,7 @@ public final class DiscoveryEngineTest {
         // 1. IDE ancestor + failing health -> UNMANAGED ("IDE"), STARTING (NOT Conflict!)
         DiscoveryResult ideBooting = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.of(listener),
-            Optional.of(ideProcess),
-            new HealthCheck.HttpFailure("Connection refused"),
-            Optional.empty(),
+            new DiscoveryEvidence.PortOccupied(listener, Optional.of(ideProcess), new HealthCheck.HttpFailure("Connection refused")),
             T2
         ));
         Assert.assertEquals(Ownership.UNMANAGED, ideBooting.ownership(), "booting IDE child is UNMANAGED");
@@ -229,11 +216,7 @@ public final class DiscoveryEngineTest {
         // 2. IDE ancestor + passing health -> UNMANAGED ("IDE"), HEALTHY
         DiscoveryResult ideHealthy = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.of(listener),
-            Optional.of(ideProcess),
-            new HealthCheck.HttpResult(200, "OK"),
-            Optional.empty(),
+            new DiscoveryEvidence.PortOccupied(listener, Optional.of(ideProcess), new HealthCheck.HttpResult(200, "OK")),
             T2
         ));
         Assert.assertEquals(Ownership.UNMANAGED, ideHealthy.ownership(), "healthy IDE child is UNMANAGED");
@@ -253,11 +236,11 @@ public final class DiscoveryEngineTest {
         );
         DiscoveryResult vsCodeBooting = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.of(new PortBinding(9002, Optional.of(5511L), "127.0.0.1:9002")),
-            Optional.of(vscodeInsiders),
-            new HealthCheck.HttpResult(503, "Unavailable"),
-            Optional.empty(),
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9002, Optional.of(5511L), "127.0.0.1:9002"),
+                Optional.of(vscodeInsiders),
+                new HealthCheck.HttpResult(503, "Unavailable")
+            ),
             T2
         ));
         Assert.assertEquals(Ownership.UNMANAGED, vsCodeBooting.ownership(), "VS Code Insiders ancestor is UNMANAGED");
@@ -276,11 +259,11 @@ public final class DiscoveryEngineTest {
         );
         DiscoveryResult shellHealthy = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.of(new PortBinding(9002, Optional.of(5512L), "127.0.0.1:9002")),
-            Optional.of(shellProcess),
-            new HealthCheck.HttpResult(204, "No Content"),
-            Optional.empty(),
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9002, Optional.of(5512L), "127.0.0.1:9002"),
+                Optional.of(shellProcess),
+                new HealthCheck.HttpResult(204, "No Content")
+            ),
             T2
         ));
         Assert.assertEquals(Ownership.UNMANAGED, shellHealthy.ownership(), "healthy shell listener is UNMANAGED");
@@ -290,11 +273,11 @@ public final class DiscoveryEngineTest {
         // 5. Non-IDE listener failing health -> CONFLICT, STARTING
         DiscoveryResult conflict = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.of(new PortBinding(9002, Optional.of(5512L), "127.0.0.1:9002")),
-            Optional.of(shellProcess),
-            new HealthCheck.HttpResult(404, "Not Found"),
-            Optional.empty(),
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9002, Optional.of(5512L), "127.0.0.1:9002"),
+                Optional.of(shellProcess),
+                new HealthCheck.HttpResult(404, "Not Found")
+            ),
             T2
         ));
         Assert.assertEquals(Ownership.CONFLICT, conflict.ownership(), "non-IDE listener failing health is CONFLICT");
@@ -304,11 +287,7 @@ public final class DiscoveryEngineTest {
         // 6. No managed record and no listener -> NONE, STOPPED
         DiscoveryResult stopped = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            Optional.empty(),
-            Optional.empty(),
-            HealthCheck.None.INSTANCE,
-            Optional.empty(),
+            DiscoveryEvidence.PortFree.INSTANCE,
             T2
         ));
         Assert.assertEquals(Ownership.NONE, stopped.ownership(), "no process -> NONE");
@@ -330,12 +309,16 @@ public final class DiscoveryEngineTest {
         ObservedProcess tcpProc = new ObservedProcess(6001L, true, Optional.of(T0), Optional.of("redis-server"), List.of(), List.of(), Optional.empty(), Optional.of("redis-server"));
 
         DiscoveryResult tcpListening = DiscoveryEngine.discover(new DiscoveryInput(
-            tcpOnly, Optional.of(tcpRec), Optional.empty(), Optional.of(tcpProc), new HealthCheck.TcpResult(true), Optional.empty(), T1
+            tcpOnly,
+            new DiscoveryEvidence.ManagedAlive(tcpRec, tcpProc, new HealthCheck.TcpResult(true), Optional.empty()),
+            T1
         ));
         Assert.assertEquals(HealthState.HEALTHY, tcpListening.health(), "port-only target is HEALTHY when TCP listening");
 
         DiscoveryResult tcpNotYet = DiscoveryEngine.discover(new DiscoveryInput(
-            tcpOnly, Optional.of(tcpRec), Optional.empty(), Optional.of(tcpProc), new HealthCheck.TcpResult(false), Optional.empty(), T1
+            tcpOnly,
+            new DiscoveryEvidence.ManagedAlive(tcpRec, tcpProc, new HealthCheck.TcpResult(false), Optional.empty()),
+            T1
         ));
         Assert.assertEquals(HealthState.STARTING, tcpNotYet.health(), "port-only target is STARTING when TCP not listening");
 
@@ -351,8 +334,94 @@ public final class DiscoveryEngineTest {
         ObservedProcess workerProc = new ObservedProcess(7001L, true, Optional.of(T0), Optional.of("node worker.js"), List.of("worker.js"), List.of(), Optional.empty(), Optional.of("node"));
 
         DiscoveryResult workerHealthy = DiscoveryEngine.discover(new DiscoveryInput(
-            workerOnly, Optional.of(workerRec), Optional.empty(), Optional.of(workerProc), HealthCheck.None.INSTANCE, Optional.empty(), T1
+            workerOnly,
+            new DiscoveryEvidence.ManagedAlive(workerRec, workerProc, HealthCheck.None.INSTANCE, Optional.empty()),
+            T1
         ));
         Assert.assertEquals(HealthState.HEALTHY, workerHealthy.health(), "no port/healthPath is HEALTHY whenever process is alive");
+    }
+
+    public static void testMatchesManagedProcessAndDiscoveryEvidenceInvariants() {
+        ProcessTarget target = new ProcessTarget(
+            "orders",
+            Optional.of(9001),
+            Optional.of("http://127.0.0.1:9001/actuator/health"),
+            Path.of("/state/acme/logs/orders.out.log"),
+            Path.of("/state/acme/logs/orders.err.log")
+        );
+        ManagedProcessRecord deadManaged = new ManagedProcessRecord.Running(
+            1111L,
+            T0,
+            List.of("java", "-jar", "orders.jar"),
+            Optional.empty(),
+            target.stdoutLog(),
+            target.stderrLog()
+        );
+
+        // 1. Alive process with matching PID and startTime within tolerance matches
+        ObservedProcess matchingProc = new ObservedProcess(
+            1111L, true, Optional.of(T0.plusSeconds(5)), Optional.of("java -jar orders.jar"),
+            List.of(), List.of(), Optional.empty(), Optional.of("java")
+        );
+        Assert.assertTrue(DiscoveryEngine.matchesManagedProcess(deadManaged, matchingProc), "matching alive process");
+
+        // 2. Dead process, wrong PID, or OS-recycled PID (newer startTime > 60s) do NOT match
+        ObservedProcess exitedProc = new ObservedProcess(
+            1111L, false, Optional.of(T0), Optional.of("java -jar orders.jar"),
+            List.of(), List.of(), Optional.empty(), Optional.of("java")
+        );
+        Assert.assertFalse(DiscoveryEngine.matchesManagedProcess(deadManaged, exitedProc), "dead process does not match");
+
+        ObservedProcess differentPid = new ObservedProcess(
+            5510L, true, Optional.of(T0), Optional.of("java -jar orders.jar"),
+            List.of(), List.of(), Optional.empty(), Optional.of("java")
+        );
+        Assert.assertFalse(DiscoveryEngine.matchesManagedProcess(deadManaged, differentPid), "different PID does not match");
+
+        Instant muchLater = T0.plusSeconds(7200);
+        ObservedProcess recycledIdeProc = new ObservedProcess(
+            1111L,
+            true,
+            Optional.of(muchLater),
+            Optional.of("java -Dserver.port=9001 com.acme.OrdersApp"),
+            List.of(),
+            List.of(new ParentProcess(2200L, Optional.of("idea64.exe"), Optional.of("idea64.exe"))),
+            Optional.empty(),
+            Optional.of("java")
+        );
+        Assert.assertFalse(DiscoveryEngine.matchesManagedProcess(deadManaged, recycledIdeProc), "recycled PID with newer startTime does not match");
+
+        // 3. ManagedAlive enforces the match invariant at construction time
+        boolean rejectedMismatch = false;
+        try {
+            new DiscoveryEvidence.ManagedAlive(deadManaged, recycledIdeProc, HealthCheck.None.INSTANCE, Optional.empty());
+        } catch (IllegalArgumentException expected) {
+            rejectedMismatch = true;
+        }
+        Assert.assertTrue(rejectedMismatch, "ManagedAlive rejects recycled/mismatched process");
+
+        // 4. When shell sees a recycled PID listening on the port, it supplies PortOccupied -> UNMANAGED (IDE)
+        DiscoveryResult recycledIde = DiscoveryEngine.discover(new DiscoveryInput(
+            target,
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9001, Optional.of(1111L), "127.0.0.1:9001"),
+                Optional.of(recycledIdeProc),
+                new HealthCheck.HttpResult(200, "OK")
+            ),
+            muchLater.plusSeconds(10)
+        ));
+        Assert.assertEquals(Ownership.UNMANAGED, recycledIde.ownership(), "recycled PID from IDE classified as UNMANAGED");
+        Assert.assertEquals(Optional.of("IDE"), recycledIde.provenance(), "recycled PID has IDE provenance");
+        Assert.assertEquals(HealthState.HEALTHY, recycledIde.health(), "recycled PID is HEALTHY");
+
+        // 5. Dead managed record with free port -> ManagedDead -> MANAGED CRASHED
+        DiscoveryResult stillCrashed = DiscoveryEngine.discover(new DiscoveryInput(
+            target,
+            new DiscoveryEvidence.ManagedDead(deadManaged),
+            T2
+        ));
+        Assert.assertEquals(Ownership.MANAGED, stillCrashed.ownership(), "dead managed record with free port remains MANAGED");
+        Assert.assertEquals(HealthState.CRASHED, stillCrashed.health(), "dead managed record with free port remains CRASHED");
+        Assert.assertEquals(Optional.of(1111L), stillCrashed.pid(), "crashed managed pid retained");
     }
 }

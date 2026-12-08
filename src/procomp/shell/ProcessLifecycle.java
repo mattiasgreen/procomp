@@ -6,6 +6,7 @@ import procomp.core.common.Unit;
 import procomp.core.diagnostics.CommandKind;
 import procomp.core.diagnostics.DiagnosticEvent;
 import procomp.core.process.DiscoveryEngine;
+import procomp.core.process.DiscoveryEvidence;
 import procomp.core.process.DiscoveryInput;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthCheck;
@@ -16,6 +17,7 @@ import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortBinding;
+import procomp.core.process.PortSnapshot;
 import procomp.core.process.ProcessMemory;
 import procomp.core.process.ProcessPlanner;
 import procomp.core.process.ProcessPlanner.RestartAction;
@@ -110,8 +112,21 @@ final class ProcessLifecycle {
             .orElseGet(() -> new ProcessTarget("gateway", Optional.empty(), Optional.empty(), outLog, errLog));
     }
 
-    Result<Map<Integer, PortBinding>, DomainError> snapshotPorts(Set<Integer> ports) {
-        return portScanner.findListeners(ports, observer);
+    Result<PortSnapshot, DomainError> snapshotPorts(Set<Integer> ports) {
+        return portScanner.findListeners(ports, observer)
+            .map(bindings -> new PortSnapshot(ports, bindings));
+    }
+
+    boolean needsPortScan(Optional<ManagedProcessRecord> managedRecord) {
+        if (managedRecord.isEmpty()) {
+            return true;
+        }
+        ManagedProcessRecord rec = managedRecord.get();
+        Result<Optional<ObservedProcess>, DomainError> snapRes = processRunner.inspect(rec.pid());
+        if (snapRes instanceof Result.Ok<Optional<ObservedProcess>, DomainError>(Optional<ObservedProcess> obs)) {
+            return obs.filter(p -> DiscoveryEngine.matchesManagedProcess(rec, p)).isEmpty();
+        }
+        return false;
     }
 
     Result<Optional<ManagedProcessRecord>, DomainError> readManagedServiceRecord(
@@ -180,13 +195,13 @@ final class ProcessLifecycle {
     }
 
     Result<DiscoveryContext, DomainError> discoverService(String projectName, ServiceDefinition service) {
-        return discoverService(projectName, service, Optional.empty());
+        return discoverService(projectName, service, PortSnapshot.NONE);
     }
 
     Result<DiscoveryContext, DomainError> discoverService(
         String projectName,
         ServiceDefinition service,
-        Optional<Map<Integer, PortBinding>> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         ProcessTarget target = targetForService(projectName, service);
         return discoverTarget(projectName, ProcessKey.service(service.name()), target, Optional.of(service), portSnapshot);
@@ -196,7 +211,7 @@ final class ProcessLifecycle {
         String projectName,
         ServiceDefinition service,
         Optional<ManagedProcessRecord> preReadManagedRecord,
-        Optional<Map<Integer, PortBinding>> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         ProcessTarget target = targetForService(projectName, service);
         return discoverTargetWithManagedRecord(
@@ -215,7 +230,7 @@ final class ProcessLifecycle {
         String projectName,
         GatewayDefinition gateway,
         Optional<ManagedProcessRecord> preReadManagedRecord,
-        Optional<Map<Integer, PortBinding>> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         ProcessTarget target = targetForGateway(projectName, Optional.of(gateway));
         return discoverTargetWithManagedRecord(target, Optional.empty(), preReadManagedRecord, portSnapshot);
@@ -223,7 +238,7 @@ final class ProcessLifecycle {
 
     Result<DiscoveryContext, DomainError> discoverGateway(String projectName, Optional<GatewayDefinition> gateway) {
         ProcessTarget target = targetForGateway(projectName, gateway);
-        return discoverTarget(projectName, ProcessKey.gateway(), target, Optional.empty(), Optional.empty());
+        return discoverTarget(projectName, ProcessKey.gateway(), target, Optional.empty(), PortSnapshot.NONE);
     }
 
     Result<DiscoveryContext, DomainError> discoverTarget(
@@ -232,7 +247,7 @@ final class ProcessLifecycle {
         ProcessTarget target,
         Optional<ServiceDefinition> serviceOpt
     ) {
-        return discoverTarget(projectName, key, target, serviceOpt, Optional.empty());
+        return discoverTarget(projectName, key, target, serviceOpt, PortSnapshot.NONE);
     }
 
     Result<DiscoveryContext, DomainError> discoverTarget(
@@ -240,7 +255,7 @@ final class ProcessLifecycle {
         ProcessKey key,
         ProcessTarget target,
         Optional<ServiceDefinition> serviceOpt,
-        Optional<Map<Integer, PortBinding>> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         Result<Optional<ManagedProcessRecord>, DomainError> recRes =
             stateStore.readManagedProcess(projectName, key);
@@ -255,7 +270,7 @@ final class ProcessLifecycle {
         ProcessTarget target,
         Optional<ServiceDefinition> serviceOpt,
         Optional<ManagedProcessRecord> managedRecord,
-        Optional<Map<Integer, PortBinding>> portSnapshot
+        PortSnapshot portSnapshot
     ) {
         if (managedRecord.isPresent()) {
             ManagedProcessRecord rec = managedRecord.get();
@@ -263,101 +278,78 @@ final class ProcessLifecycle {
             if (snapRes instanceof Result.Err<Optional<ObservedProcess>, DomainError>(DomainError err)) {
                 return Result.err(err);
             }
-            Optional<ObservedProcess> observed = ((Result.Ok<Optional<ObservedProcess>, DomainError>) snapRes).value();
+            Optional<ObservedProcess> matched = ((Result.Ok<Optional<ObservedProcess>, DomainError>) snapRes).value()
+                .filter(p -> DiscoveryEngine.matchesManagedProcess(rec, p));
 
-            Instant now = clock.now();
-            boolean activelyStopping = DiscoveryEngine.isActivelyStopping(rec, now);
-
-            HealthCheck healthCheck = HealthCheck.None.INSTANCE;
-            Optional<Instant> latestArtifactTs = Optional.empty();
-            if (observed.filter(ObservedProcess::alive).isPresent() && !activelyStopping) {
-                healthCheck = checkHealth(target, false);
-                if (serviceOpt.isPresent()) {
-                    Result<Optional<ArtifactInfo>, DomainError> artRes = findLatestArtifact(serviceOpt.get());
-                    if (artRes instanceof Result.Err<Optional<ArtifactInfo>, DomainError>(DomainError err)) {
-                        return Result.err(err);
-                    }
-                    latestArtifactTs = ((Result.Ok<Optional<ArtifactInfo>, DomainError>) artRes).value()
-                        .map(ArtifactInfo::lastModified);
-                }
+            if (matched.isPresent()) {
+                return finishAliveManagedDiscovery(target, serviceOpt, rec, matched.get());
             }
-
-            DiscoveryResult discovery = DiscoveryEngine.discover(new DiscoveryInput(
-                target,
-                managedRecord,
-                Optional.empty(),
-                observed,
-                healthCheck,
-                latestArtifactTs,
-                now
-            ));
-            observer.diagnostic(
-                DiagnosticCategory.DISCOVERY,
-                target.name() + ": managed record PID " + managedRecord.get().pid() + " -> " + discovery.ownership()
-                    + " / " + discovery.health()
-            );
-            return Result.ok(new DiscoveryContext(target, managedRecord, discovery));
+            // Managed PID is dead or recycled (e.g. after machine reboot): check whether a live
+            // Unmanaged (IDE/shell) or Conflict process is now listening on the target port.
+            return discoverByPortListener(target, managedRecord, portSnapshot);
         }
 
-        Optional<PortBinding> portBinding = Optional.empty();
-        Optional<ObservedProcess> observed = Optional.empty();
-        HealthCheck healthCheck = HealthCheck.None.INSTANCE;
+        return discoverByPortListener(target, Optional.empty(), portSnapshot);
+    }
 
-        if (target.port().isPresent()) {
-            int port = target.port().get();
-            if (portSnapshot.isPresent()) {
-                portBinding = Optional.ofNullable(portSnapshot.get().get(port));
-            } else {
-                Result<Optional<PortBinding>, DomainError> listenerRes = portScanner.findListener(port);
-                if (listenerRes instanceof Result.Err<Optional<PortBinding>, DomainError>(DomainError err)) {
+    private Result<DiscoveryContext, DomainError> finishAliveManagedDiscovery(
+        ProcessTarget target,
+        Optional<ServiceDefinition> serviceOpt,
+        ManagedProcessRecord rec,
+        ObservedProcess aliveProc
+    ) {
+        Instant now = clock.now();
+        boolean activelyStopping = DiscoveryEngine.isActivelyStopping(rec, now);
+
+        HealthCheck healthCheck = HealthCheck.None.INSTANCE;
+        Optional<Instant> latestArtifactTs = Optional.empty();
+        if (!activelyStopping) {
+            healthCheck = checkHealth(target, false);
+            if (serviceOpt.isPresent()) {
+                Result<Optional<ArtifactInfo>, DomainError> artRes = findLatestArtifact(serviceOpt.get());
+                if (artRes instanceof Result.Err<Optional<ArtifactInfo>, DomainError>(DomainError err)) {
                     return Result.err(err);
                 }
-                portBinding = ((Result.Ok<Optional<PortBinding>, DomainError>) listenerRes).value();
-            }
-            if (portBinding.isPresent()) {
-                PortBinding listener = portBinding.get();
-                observer.diagnostic(
-                    DiagnosticCategory.DISCOVERY,
-                    target.name() + ": port " + port + " listener found (PID "
-                        + listener.pid().map(Object::toString).orElse("unknown") + ")"
-                );
-                if (listener.pid().isPresent()) {
-                    Result<Optional<ObservedProcess>, DomainError> snapRes = processRunner.inspect(listener.pid().get());
-                    if (snapRes instanceof Result.Err<Optional<ObservedProcess>, DomainError>(DomainError err)) {
-                        return Result.err(err);
-                    }
-                    observed = ((Result.Ok<Optional<ObservedProcess>, DomainError>) snapRes).value();
-                }
-                // On Windows, netstat can briefly report a LISTENING socket for a just-terminated PID
-                // after the process is dead and its managed record has been removed. If the PID is
-                // no longer alive AND the port is not accepting TCP connections, treat it as a lingering dead socket.
-                if (listener.pid().isPresent()
-                    && observed.isEmpty()
-                    && !portScanner.isTcpListening(port, Duration.ofMillis(100))) {
-                    observer.diagnostic(
-                        DiagnosticCategory.DISCOVERY,
-                        target.name() + ": port " + port + " listener PID " + listener.pid().get()
-                            + " is no longer alive and port is not accepting connections — ignoring lingering dead-PID OS socket"
-                    );
-                    portBinding = Optional.empty();
-                } else {
-                    healthCheck = checkHealth(target, true);
-                }
-            } else {
-                observer.diagnostic(
-                    DiagnosticCategory.DISCOVERY,
-                    target.name() + ": port " + port + " free"
-                );
+                latestArtifactTs = ((Result.Ok<Optional<ArtifactInfo>, DomainError>) artRes).value()
+                    .map(ArtifactInfo::lastModified);
             }
         }
 
         DiscoveryResult discovery = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.empty(),
-            portBinding,
-            observed,
-            healthCheck,
-            Optional.empty(),
+            new DiscoveryEvidence.ManagedAlive(rec, aliveProc, healthCheck, latestArtifactTs),
+            now
+        ));
+        observer.diagnostic(
+            DiagnosticCategory.DISCOVERY,
+            target.name() + ": managed record PID " + rec.pid() + " -> " + discovery.ownership()
+                + " / " + discovery.health()
+        );
+        return Result.ok(new DiscoveryContext(target, Optional.of(rec), discovery));
+    }
+
+    private Result<DiscoveryContext, DomainError> discoverByPortListener(
+        ProcessTarget target,
+        Optional<ManagedProcessRecord> managedRecord,
+        PortSnapshot portSnapshot
+    ) {
+        Optional<DiscoveryEvidence.PortOccupied> occupied = Optional.empty();
+        if (target.port().isPresent()) {
+            Result<Optional<DiscoveryEvidence.PortOccupied>, DomainError> occRes =
+                probePortListener(target, target.port().get(), portSnapshot);
+            if (occRes instanceof Result.Err<Optional<DiscoveryEvidence.PortOccupied>, DomainError>(DomainError err)) {
+                return Result.err(err);
+            }
+            occupied = ((Result.Ok<Optional<DiscoveryEvidence.PortOccupied>, DomainError>) occRes).value();
+        }
+
+        DiscoveryEvidence evidence = occupied.<DiscoveryEvidence>map(o -> o)
+            .orElseGet(() -> managedRecord.<DiscoveryEvidence>map(DiscoveryEvidence.ManagedDead::new)
+                .orElse(DiscoveryEvidence.PortFree.INSTANCE));
+
+        DiscoveryResult discovery = DiscoveryEngine.discover(new DiscoveryInput(
+            target,
+            evidence,
             clock.now()
         ));
         observer.diagnostic(
@@ -365,7 +357,63 @@ final class ProcessLifecycle {
             target.name() + ": " + discovery.ownership() + " / " + discovery.health()
                 + discovery.pid().map(p -> " (PID " + p + ")").orElse("")
         );
-        return Result.ok(new DiscoveryContext(target, Optional.empty(), discovery));
+        return Result.ok(new DiscoveryContext(target, managedRecord, discovery));
+    }
+
+    private Result<Optional<DiscoveryEvidence.PortOccupied>, DomainError> probePortListener(
+        ProcessTarget target,
+        int port,
+        PortSnapshot portSnapshot
+    ) {
+        Result<Optional<PortBinding>, DomainError> bindingRes = resolvePortBinding(port, portSnapshot);
+        if (bindingRes instanceof Result.Err<Optional<PortBinding>, DomainError>(DomainError err)) {
+            return Result.err(err);
+        }
+        Optional<PortBinding> portBinding = ((Result.Ok<Optional<PortBinding>, DomainError>) bindingRes).value();
+        if (portBinding.isEmpty()) {
+            observer.diagnostic(DiagnosticCategory.DISCOVERY, target.name() + ": port " + port + " free");
+            return Result.ok(Optional.empty());
+        }
+
+        PortBinding listener = portBinding.get();
+        observer.diagnostic(
+            DiagnosticCategory.DISCOVERY,
+            target.name() + ": port " + port + " listener found (PID "
+                + listener.pid().map(Object::toString).orElse("unknown") + ")"
+        );
+        Optional<ObservedProcess> observed = Optional.empty();
+        if (listener.pid().isPresent()) {
+            Result<Optional<ObservedProcess>, DomainError> snapRes = processRunner.inspect(listener.pid().get());
+            if (snapRes instanceof Result.Err<Optional<ObservedProcess>, DomainError>(DomainError err)) {
+                return Result.err(err);
+            }
+            observed = ((Result.Ok<Optional<ObservedProcess>, DomainError>) snapRes).value();
+        }
+        // On Windows, netstat can briefly report a LISTENING socket for a just-terminated PID
+        // after the process is dead and its managed record has been removed. If the PID is
+        // no longer alive AND the port is not accepting TCP connections, treat it as a lingering dead socket.
+        if (listener.pid().isPresent()
+            && observed.isEmpty()
+            && !portScanner.isTcpListening(port, Duration.ofMillis(100))) {
+            observer.diagnostic(
+                DiagnosticCategory.DISCOVERY,
+                target.name() + ": port " + port + " listener PID " + listener.pid().get()
+                    + " is no longer alive and port is not accepting connections — ignoring lingering dead-PID OS socket"
+            );
+            return Result.ok(Optional.empty());
+        }
+        HealthCheck healthCheck = checkHealth(target, true);
+        return Result.ok(Optional.of(new DiscoveryEvidence.PortOccupied(listener, observed, healthCheck)));
+    }
+
+    private Result<Optional<PortBinding>, DomainError> resolvePortBinding(
+        int port,
+        PortSnapshot portSnapshot
+    ) {
+        if (portSnapshot.covers(port)) {
+            return Result.ok(portSnapshot.listenerOn(port));
+        }
+        return portScanner.findListener(port);
     }
 
     InspectionReport inspect(
@@ -615,7 +663,14 @@ final class ProcessLifecycle {
                         futures.add(waveExec.submit(() -> {
                             try {
                                 HealthWaitTarget healthTarget = new HealthWaitTarget(
-                                    spec.id(), spec.detailKey(), spec.displayLabel(), spec.healthyMessage(), spec.discoverer()
+                                    spec.id(),
+                                    spec.detailKey(),
+                                    spec.displayLabel(),
+                                    spec.healthyMessage(),
+                                    finalDisp == TargetStartDisposition.REUSED_UNMANAGED
+                                        ? Ownership.UNMANAGED
+                                        : Ownership.MANAGED,
+                                    spec.discoverer()
                                 );
                                 Result<Map<String, DiscoveryResult>, DomainError> waitRes =
                                     waitUntilHealthy(timeout, List.of(healthTarget));
@@ -888,7 +943,12 @@ final class ProcessLifecycle {
                     }
 
                     HealthWaitTarget healthTarget = new HealthWaitTarget(
-                        spec.id(), spec.detailKey(), spec.displayLabel(), spec.healthyMessage(), spec.discoverer()
+                        spec.id(),
+                        spec.detailKey(),
+                        spec.displayLabel(),
+                        spec.healthyMessage(),
+                        Ownership.MANAGED,
+                        spec.discoverer()
                     );
                     Result<Map<String, DiscoveryResult>, DomainError> waitRes =
                         waitUntilHealthy(timeout, List.of(healthTarget));
@@ -952,13 +1012,13 @@ final class ProcessLifecycle {
         String projectName,
         ServiceDefinition service,
         Optional<ManagedProcessRecord> preReadRecord,
-        Map<Integer, PortBinding> portSnapshot,
+        PortSnapshot portSnapshot,
         boolean killConflict,
         Duration gracefulTimeout
     ) {
         ProcessTarget target = targetForService(projectName, service);
         Result<DiscoveryContext, DomainError> discRes =
-            discoverService(projectName, service, preReadRecord, Optional.of(portSnapshot));
+            discoverService(projectName, service, preReadRecord, portSnapshot);
         if (discRes instanceof Result.Err<DiscoveryContext, DomainError>(DomainError err)) {
             return Result.err(err);
         }
@@ -1069,37 +1129,7 @@ final class ProcessLifecycle {
                 }
                 yield Result.ok(new TargetStopOutcome(TargetStopDisposition.SPARED_CONFLICT, disc));
             }
-            case KILL_CONFLICT_WITH_CONSENT -> {
-                if (disc.pid().isEmpty()) {
-                    yield Result.err(DomainError.of(
-                        "CONFLICT_PID_UNKNOWN",
-                        "Cannot kill Conflict on service '" + target.name() + "': owning OS PID could not be determined",
-                        Map.of("service", target.name())
-                    ));
-                }
-                long pid = disc.pid().get();
-                observer.diagnostic(
-                    DiagnosticCategory.PROCESS,
-                    target.name() + ": stopping Conflict PID " + pid + " (graceful timeout " + gracefulTimeout.toSeconds() + "s)"
-                );
-                Result<Unit, DomainError> stopRes = processRunner.stopTree(pid, gracefulTimeout);
-                if (stopRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
-                    observer.diagnostic(
-                        DiagnosticCategory.PROCESS,
-                        target.name() + ": failed stopping Conflict PID " + pid + " (" + err.message() + ")"
-                    );
-                    yield Result.err(err);
-                }
-                observer.diagnostic(
-                    DiagnosticCategory.PROCESS,
-                    target.name() + ": stopped Conflict PID " + pid
-                );
-                observer.onEvent(new ProgressEvent.StatusMessage(
-                    target.name(),
-                    "Killed Conflict Process (PID " + pid + ") with explicit consent"
-                ));
-                yield Result.ok(new TargetStopOutcome(TargetStopDisposition.KILLED_CONFLICT, disc));
-            }
+            case KILL_CONFLICT_WITH_CONSENT -> killConflictWithConsent(projectName, key, target, ctx, gracefulTimeout);
             case ALREADY_STOPPED -> {
                 if (ctx.managedRecord().isPresent()) {
                     Result<Unit, DomainError> cleanRes = stateStore.deleteManagedProcess(projectName, key);
@@ -1110,6 +1140,55 @@ final class ProcessLifecycle {
                 yield Result.ok(new TargetStopOutcome(TargetStopDisposition.ALREADY_STOPPED, disc));
             }
         };
+    }
+
+    private Result<TargetStopOutcome, DomainError> killConflictWithConsent(
+        String projectName,
+        ProcessKey key,
+        ProcessTarget target,
+        DiscoveryContext ctx,
+        Duration gracefulTimeout
+    ) {
+        DiscoveryResult disc = ctx.discovery();
+        if (disc.pid().isEmpty()) {
+            return Result.err(DomainError.of(
+                "CONFLICT_PID_UNKNOWN",
+                "Cannot kill Conflict on service '" + target.name() + "': owning OS PID could not be determined",
+                Map.of("service", target.name())
+            ));
+        }
+        long pid = disc.pid().get();
+        observer.diagnostic(
+            DiagnosticCategory.PROCESS,
+            target.name() + ": stopping Conflict PID " + pid + " (graceful timeout " + gracefulTimeout.toSeconds() + "s)"
+        );
+        Result<Unit, DomainError> stopRes = processRunner.stopTree(pid, gracefulTimeout);
+        if (stopRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
+            observer.diagnostic(
+                DiagnosticCategory.PROCESS,
+                target.name() + ": failed stopping Conflict PID " + pid + " (" + err.message() + ")"
+            );
+            return Result.err(err);
+        }
+        if (ctx.managedRecord().isPresent()) {
+            Result<Unit, DomainError> cleanRes = stateStore.deleteManagedProcess(projectName, key);
+            if (cleanRes instanceof Result.Err<Unit, DomainError>(DomainError err)) {
+                return Result.err(err);
+            }
+            observer.diagnostic(
+                DiagnosticCategory.PROCESS,
+                target.name() + ": cleaned orphaned Managed record (PID " + ctx.managedRecord().get().pid() + ")"
+            );
+        }
+        observer.diagnostic(
+            DiagnosticCategory.PROCESS,
+            target.name() + ": stopped Conflict PID " + pid
+        );
+        observer.onEvent(new ProgressEvent.StatusMessage(
+            target.name(),
+            "Killed Conflict Process (PID " + pid + ") with explicit consent"
+        ));
+        return Result.ok(new TargetStopOutcome(TargetStopDisposition.KILLED_CONFLICT, disc));
     }
 
     Result<Optional<ArtifactInfo>, DomainError> findLatestArtifact(ServiceDefinition service) {
@@ -1226,6 +1305,14 @@ final class ProcessLifecycle {
                 DiscoveryContext ctx = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value();
                 DiscoveryResult disc = ctx.discovery();
 
+                if (target.expectedOwnership() == Ownership.UNMANAGED
+                    && (disc.health() == HealthState.STOPPED || disc.health() == HealthState.CRASHED)) {
+                    return Result.err(DomainError.of(
+                        "PROCESS_EXITED",
+                        "Reused process for " + target.displayLabel() + " exited before becoming HEALTHY",
+                        Map.of(target.detailKey(), target.id())
+                    ));
+                }
                 if (disc.health() == HealthState.CRASHED) {
                     return Result.err(DomainError.of(
                         "PROCESS_CRASHED",
@@ -1503,6 +1590,7 @@ final class ProcessLifecycle {
         String detailKey,
         String displayLabel,
         String healthyMessage,
+        Ownership expectedOwnership,
         Supplier<Result<DiscoveryContext, DomainError>> discoverer
     ) {}
 }

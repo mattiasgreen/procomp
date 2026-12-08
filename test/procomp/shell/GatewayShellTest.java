@@ -439,6 +439,67 @@ public final class GatewayShellTest {
         Assert.assertFalse(anyMutatingCall, "no DELETE or POST sent to WireMock when buildPlan fails");
     }
 
+    public static void testGatewayReusesAndSparesExternalListenerWhenOrphanedManagedRecordIsDead() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadSampleProject(root, true);
+        var stateStore = new InMemoryStateStore();
+        var clock = new FakeClock(Instant.parse("2026-11-20T12:00:00Z"));
+        var processRunner = new FakeProcessRunner(clock);
+        var portScanner = new FakePortScanner();
+        var httpClient = new FakeHttpClient();
+        var projectFiles = new FakeProjectFiles().withDirectory(root.resolve("wiremock"));
+        var observer = new RecordingObserver();
+
+        // Seed orphaned dead Managed Gateway record (PID 9991)
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.gateway(), new ManagedProcessRecord.Running(
+            9991L, clock.now().minusSeconds(3600), List.of("java", "-jar", "wiremock.jar"), Optional.empty(),
+            stateStore.logPath("acme", ProcessKey.gateway(), false),
+            stateStore.logPath("acme", ProcessKey.gateway(), true)
+        )), "seed orphaned dead gateway record");
+
+        // Live external WireMock on port 8080 (PID 6200)
+        portScanner.bind(8080, 6200L);
+        processRunner.registerProcess(new ObservedProcess(
+            6200L, true, Optional.of(clock.now()), Optional.of("java -jar ext-wiremock.jar"),
+            List.of("-jar", "ext-wiremock.jar"), List.of(new ParentProcess(10L, Optional.of("bash"), Optional.of("bash"))),
+            Optional.empty(), Optional.of("java")
+        ));
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/health"), 200, "{\"status\":\"healthy\"}");
+        httpClient.stubGet(URI.create("http://127.0.0.1:8080/__admin/mappings"), 200, "{\"mappings\":[]}");
+
+        GatewayShell shell = new GatewayShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, observer);
+
+        // 1. status sees UNMANAGED / HEALTHY (PID 6200)
+        GatewayShell.GatewayStatusReport status = Assert.assertOk(shell.status(project), "gateway status succeeds");
+        Assert.assertEquals(Ownership.UNMANAGED, status.discovery().ownership(), "external gateway supersedes dead record");
+        Assert.assertEquals(HealthState.HEALTHY, status.discovery().health(), "external gateway is HEALTHY");
+        Assert.assertEquals(Optional.of(6200L), status.discovery().pid(), "external gateway PID");
+
+        // 2. start reuses external gateway without spawning duplicates
+        GatewayShell.GatewayStartResult startRes = Assert.assertOk(
+            shell.start(project, new GatewayShell.GatewayStartRequest(false, Duration.ofSeconds(5))),
+            "gateway start reuses external listener"
+        );
+        Assert.assertEquals(GatewayShell.GatewayStartDisposition.REUSED_UNMANAGED, startRes.disposition(), "REUSED_UNMANAGED");
+        Assert.assertEquals(0, processRunner.spawnedRequests().size(), "zero gateways spawned");
+
+        // 3. restart spares external gateway
+        GatewayShell.GatewayRestartResult restartRes = Assert.assertOk(
+            shell.restart(project, new GatewayShell.GatewayRestartRequest(false, Duration.ofSeconds(5))),
+            "gateway restart spares external listener"
+        );
+        Assert.assertEquals(GatewayShell.GatewayRestartDisposition.SPARED_UNMANAGED, restartRes.disposition(), "SPARED_UNMANAGED");
+        Assert.assertTrue(processRunner.isAlive(6200L), "external gateway still alive");
+
+        // 4. stop refuses without killing external gateway
+        DomainError stopErr = Assert.assertErr(
+            shell.stop(project, new GatewayShell.GatewayStopRequest(Duration.ofSeconds(5))),
+            "gateway stop refuses to kill external listener"
+        );
+        Assert.assertEquals("GATEWAY_UNMANAGED", stopErr.code(), "GATEWAY_UNMANAGED error");
+        Assert.assertTrue(processRunner.isAlive(6200L), "external gateway never killed");
+    }
+
     private static JsonValue.JsonObject asObj(String json) {
         return (JsonValue.JsonObject) Assert.assertOk(Json.parse(json), "valid json fixture");
     }

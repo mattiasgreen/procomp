@@ -57,6 +57,14 @@ public final class DiscoveryEngine {
             && now.isBefore(stopping.stopRequestedAt().plus(terminationWindow));
     }
 
+    public static boolean matchesManagedProcess(ManagedProcessRecord record, ObservedProcess process) {
+        Objects.requireNonNull(record, "record must not be null");
+        Objects.requireNonNull(process, "process must not be null");
+        return process.alive()
+            && process.pid() == record.pid()
+            && process.startTime().map(st -> !st.isAfter(record.startedAt().plusSeconds(60))).orElse(true);
+    }
+
     public static DiscoveryResult discover(DiscoveryInput input) {
         return discover(input, DEFAULT_TERMINATION_WINDOW);
     }
@@ -70,105 +78,123 @@ public final class DiscoveryEngine {
         ProcessTarget target = input.target();
         Optional<String> healthEndpoint = target.healthEndpoint();
 
-        if (input.managedRecord().isPresent()) {
-            ManagedProcessRecord rec = input.managedRecord().get();
-            Optional<ObservedProcess> proc = input.process()
-                .filter(ObservedProcess::alive)
-                .filter(p -> p.pid() == rec.pid())
-                .filter(p -> p.startTime().map(st -> !st.isAfter(rec.startedAt().plusSeconds(60))).orElse(true));
+        return switch (input.evidence()) {
+            case DiscoveryEvidence.ManagedAlive alive ->
+                discoverManagedAlive(target, healthEndpoint, alive, input.now(), terminationWindow);
+            case DiscoveryEvidence.PortOccupied occupied ->
+                discoverPortOccupied(target, healthEndpoint, occupied);
+            case DiscoveryEvidence.ManagedDead dead ->
+                discoverManagedDead(target, healthEndpoint, dead);
+            case DiscoveryEvidence.PortFree ignored -> new DiscoveryResult(
+                target.name(),
+                ProcessState.Stopped.INSTANCE,
+                healthEndpoint,
+                describeHealth(target, HealthState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
+            );
+        };
+    }
 
-            if (proc.isPresent()) {
-                ObservedProcess aliveProc = proc.get();
-                Instant startedAt = aliveProc.startTime().orElse(rec.startedAt());
+    private static DiscoveryResult discoverManagedAlive(
+        ProcessTarget target,
+        Optional<String> healthEndpoint,
+        DiscoveryEvidence.ManagedAlive alive,
+        Instant now,
+        Duration terminationWindow
+    ) {
+        ManagedProcessRecord rec = alive.record();
+        ObservedProcess aliveProc = alive.process();
+        Instant startedAt = aliveProc.startTime().orElse(rec.startedAt());
 
-                if (rec instanceof ManagedProcessRecord.Stopping stopping
-                    && isActivelyStopping(rec, input.now(), terminationWindow)) {
-                    ProcessState state = new ProcessState.Managed.Stopping(
-                        rec.pid(),
-                        startedAt,
-                        stopping.stopRequestedAt(),
-                        aliveProc
-                    );
-                    return new DiscoveryResult(
-                        target.name(),
-                        state,
-                        healthEndpoint,
-                        describeHealth(target, HealthState.STOPPING, Optional.of(rec.pid()), input.healthCheck())
-                    );
-                }
-
-                boolean healthy = isHealthy(target, true, input.healthCheck());
-                boolean stale = isStale(rec, input.latestArtifactTimestamp());
-                ProcessState state = healthy
-                    ? new ProcessState.Managed.Healthy(rec.pid(), startedAt, stale, aliveProc)
-                    : new ProcessState.Managed.Starting(rec.pid(), startedAt, stale, aliveProc);
-                return new DiscoveryResult(
-                    target.name(),
-                    state,
-                    healthEndpoint,
-                    describeHealth(target, state.health(), Optional.of(rec.pid()), input.healthCheck())
-                );
-            }
-
-            if (rec instanceof ManagedProcessRecord.Stopping) {
-                return new DiscoveryResult(
-                    target.name(),
-                    ProcessState.Stopped.INSTANCE,
-                    healthEndpoint,
-                    describeHealth(target, HealthState.STOPPED, Optional.empty(), input.healthCheck())
-                );
-            }
-
-            ProcessState crashed = new ProcessState.Managed.Crashed(rec.pid(), rec.startedAt());
+        if (rec instanceof ManagedProcessRecord.Stopping stopping
+            && isActivelyStopping(rec, now, terminationWindow)) {
+            ProcessState state = new ProcessState.Managed.Stopping(
+                rec.pid(),
+                startedAt,
+                stopping.stopRequestedAt(),
+                aliveProc
+            );
             return new DiscoveryResult(
                 target.name(),
-                crashed,
+                state,
                 healthEndpoint,
-                describeHealth(target, HealthState.CRASHED, Optional.of(rec.pid()), input.healthCheck())
+                describeHealth(target, HealthState.STOPPING, Optional.of(rec.pid()), alive.healthCheck())
             );
         }
 
-        if (input.portListener().isPresent()) {
-            PortBinding listener = input.portListener().get();
-            Optional<ObservedProcess> listenerProc = input.process().filter(ObservedProcess::alive);
-            Optional<Long> pid = listenerProc.map(ObservedProcess::pid).or(listener::pid);
-            Optional<Instant> startedAt = listenerProc.flatMap(ObservedProcess::startTime);
-            boolean ideAncestor = listenerProc.map(DiscoveryEngine::hasIdeAncestor).orElse(false);
-            boolean healthy = isHealthy(target, true, input.healthCheck());
-
-            if (healthy) {
-                String provenance = ideAncestor ? "IDE" : "shell";
-                ProcessState state = new ProcessState.Unmanaged.Healthy(provenance, pid, startedAt, listenerProc);
-                return new DiscoveryResult(
-                    target.name(),
-                    state,
-                    healthEndpoint,
-                    describeHealth(target, HealthState.HEALTHY, pid, input.healthCheck())
-                );
-            }
-            if (ideAncestor && listenerProc.isPresent()) {
-                ProcessState state = new ProcessState.Unmanaged.Starting(listenerProc.get());
-                return new DiscoveryResult(
-                    target.name(),
-                    state,
-                    healthEndpoint,
-                    describeHealth(target, HealthState.STARTING, pid, input.healthCheck())
-                );
-            }
-            ProcessState conflict = new ProcessState.Conflict(pid, startedAt, listenerProc);
-            return new DiscoveryResult(
-                target.name(),
-                conflict,
-                healthEndpoint,
-                describeHealth(target, HealthState.STARTING, pid, input.healthCheck())
-            );
-        }
-
+        boolean healthy = isHealthy(target, true, alive.healthCheck());
+        boolean stale = isStale(rec, alive.latestArtifactTimestamp());
+        ProcessState state = healthy
+            ? new ProcessState.Managed.Healthy(rec.pid(), startedAt, stale, aliveProc)
+            : new ProcessState.Managed.Starting(rec.pid(), startedAt, stale, aliveProc);
         return new DiscoveryResult(
             target.name(),
-            ProcessState.Stopped.INSTANCE,
+            state,
             healthEndpoint,
-            describeHealth(target, HealthState.STOPPED, Optional.empty(), input.healthCheck())
+            describeHealth(target, state.health(), Optional.of(rec.pid()), alive.healthCheck())
+        );
+    }
+
+    private static DiscoveryResult discoverPortOccupied(
+        ProcessTarget target,
+        Optional<String> healthEndpoint,
+        DiscoveryEvidence.PortOccupied occupied
+    ) {
+        PortBinding listener = occupied.listener();
+        Optional<ObservedProcess> listenerProc = occupied.process().filter(ObservedProcess::alive);
+        Optional<Long> pid = listenerProc.map(ObservedProcess::pid).or(listener::pid);
+        Optional<Instant> startedAt = listenerProc.flatMap(ObservedProcess::startTime);
+        boolean ideAncestor = listenerProc.map(DiscoveryEngine::hasIdeAncestor).orElse(false);
+        boolean healthy = isHealthy(target, true, occupied.healthCheck());
+
+        if (healthy) {
+            String provenance = ideAncestor ? "IDE" : "shell";
+            ProcessState state = new ProcessState.Unmanaged.Healthy(provenance, pid, startedAt, listenerProc);
+            return new DiscoveryResult(
+                target.name(),
+                state,
+                healthEndpoint,
+                describeHealth(target, HealthState.HEALTHY, pid, occupied.healthCheck())
+            );
+        }
+        if (ideAncestor && listenerProc.isPresent()) {
+            ProcessState state = new ProcessState.Unmanaged.Starting(listenerProc.get());
+            return new DiscoveryResult(
+                target.name(),
+                state,
+                healthEndpoint,
+                describeHealth(target, HealthState.STARTING, pid, occupied.healthCheck())
+            );
+        }
+        ProcessState conflict = new ProcessState.Conflict(pid, startedAt, listenerProc);
+        return new DiscoveryResult(
+            target.name(),
+            conflict,
+            healthEndpoint,
+            describeHealth(target, HealthState.STARTING, pid, occupied.healthCheck())
+        );
+    }
+
+    private static DiscoveryResult discoverManagedDead(
+        ProcessTarget target,
+        Optional<String> healthEndpoint,
+        DiscoveryEvidence.ManagedDead dead
+    ) {
+        ManagedProcessRecord rec = dead.record();
+        if (rec instanceof ManagedProcessRecord.Stopping) {
+            return new DiscoveryResult(
+                target.name(),
+                ProcessState.Stopped.INSTANCE,
+                healthEndpoint,
+                describeHealth(target, HealthState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
+            );
+        }
+
+        ProcessState crashed = new ProcessState.Managed.Crashed(rec.pid(), rec.startedAt());
+        return new DiscoveryResult(
+            target.name(),
+            crashed,
+            healthEndpoint,
+            describeHealth(target, HealthState.CRASHED, Optional.of(rec.pid()), HealthCheck.None.INSTANCE)
         );
     }
 

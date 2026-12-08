@@ -4,6 +4,7 @@ import procomp.Assert;
 import procomp.core.common.DomainError;
 import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
+import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthState;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.Ownership;
@@ -21,6 +22,7 @@ import procomp.fakes.RecordingObserver;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.ParentProcess;
+import procomp.core.process.PortSnapshot;
 import procomp.shell.ports.ProcessKey;
 
 import java.net.URI;
@@ -846,5 +848,205 @@ public final class ProcessShellTest {
                 }
                 """);
         return Assert.assertOk(new ProjectLoader(configSource).load(Optional.empty()), "sample project loads");
+    }
+
+    public static void testStartAndDiscoverReuseIdeProcessWhenOrphanedManagedRecordIsDead() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadSampleProject(root, "secret");
+        InMemoryStateStore stateStore = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(Instant.parse("2026-02-23T12:00:00Z"));
+        FakeProcessRunner processRunner = new FakeProcessRunner(clock);
+        FakePortScanner portScanner = new FakePortScanner();
+        FakeHttpClient httpClient = new FakeHttpClient();
+        FakeProjectFiles projectFiles = new FakeProjectFiles()
+            .withDirectory(root.resolve("orders"))
+            .withFile(root.resolve("orders/build/libs/orders.jar"), clock.now());
+        RecordingObserver observer = new RecordingObserver();
+
+        // 1. Seed an orphaned dead Managed record (PID 6300 dead — e.g. after machine reboot)
+        ManagedProcessRecord orphanedManaged = new ManagedProcessRecord.Running(
+            6300L, clock.now().minusSeconds(3600), List.of("java", "-jar", "orders.jar"), Optional.empty(),
+            stateStore.logPath("acme", ProcessKey.service("orders"), false),
+            stateStore.logPath("acme", ProcessKey.service("orders"), true)
+        );
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.service("orders"), orphanedManaged), "seed orphaned managed record");
+
+        ProcessShell shell = new ProcessShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, observer);
+
+        // Before IDE starts: Discovery reports MANAGED / CRASHED
+        DiscoveryResult beforeIde = Assert.assertOk(shell.discoverService(project, "orders"), "discover before IDE");
+        Assert.assertEquals(Ownership.MANAGED, beforeIde.ownership(), "crashed managed record before IDE start");
+        Assert.assertEquals(HealthState.CRASHED, beforeIde.health(), "CRASHED before IDE start");
+
+        // 2. User starts orders from IntelliJ IDE on port 9001 (PID 7777)
+        portScanner.bind(9001, 7777L);
+        processRunner.registerProcess(new ObservedProcess(
+            7777L,
+            true,
+            Optional.of(clock.now()),
+            Optional.of("java -Dserver.port=9001 com.acme.OrdersApp"),
+            List.of("-Dserver.port=9001", "com.acme.OrdersApp"),
+            List.of(new ParentProcess(2200L, Optional.of("idea64.exe"), Optional.of("C:\\Program Files\\JetBrains\\IntelliJ IDEA\\bin\\idea64.exe"))),
+            Optional.empty(),
+            Optional.of("java")
+        ));
+        httpClient.stubGet(URI.create("http://127.0.0.1:9001/actuator/health"), 200, "OK");
+
+        // Discovery detects the IDE process (both direct and with unscanned PortSnapshot.NONE)
+        DiscoveryResult afterIdeDirect = Assert.assertOk(shell.discoverService(project, "orders"), "discover after IDE");
+        Assert.assertEquals(Ownership.UNMANAGED, afterIdeDirect.ownership(), "IDE process supersedes orphaned dead record");
+        Assert.assertEquals(Optional.of("IDE"), afterIdeDirect.provenance(), "IDE provenance detected");
+        Assert.assertEquals(HealthState.HEALTHY, afterIdeDirect.health(), "IDE process is HEALTHY");
+        Assert.assertEquals(Optional.of(7777L), afterIdeDirect.pid(), "IDE PID reported");
+
+        DiscoveryResult afterIdeWithNoneSnapshot = Assert.assertOk(
+            shell.discoverService(project, "orders", Optional.of(orphanedManaged), PortSnapshot.NONE),
+            "discover with unscanned PortSnapshot.NONE"
+        );
+        Assert.assertEquals(Ownership.UNMANAGED, afterIdeWithNoneSnapshot.ownership(), "PortSnapshot.NONE path detects IDE process");
+        Assert.assertEquals(HealthState.HEALTHY, afterIdeWithNoneSnapshot.health(), "PortSnapshot.NONE path sees HEALTHY");
+
+        // 3. procomp inspect reports live IDE process (not the dead managed record)
+        InspectionReport inspected = Assert.assertOk(shell.inspect(project, "orders"), "inspect reports live IDE");
+        Assert.assertEquals(Ownership.UNMANAGED, inspected.ownership(), "inspect sees UNMANAGED");
+        Assert.assertEquals(Optional.of("IDE"), inspected.provenance(), "inspect sees IDE provenance");
+        Assert.assertEquals(Optional.of(7777L), inspected.pid(), "inspect reports IDE PID");
+        Assert.assertEquals(Optional.of("java -Dserver.port=9001 com.acme.OrdersApp"), inspected.commandLine(), "inspect reports IDE command line");
+
+        // 4. procomp start reuses the IDE process and spawns ZERO duplicates
+        ProcessShell.StartResult startRes = Assert.assertOk(
+            shell.start(project, new ProcessShell.StartRequest(List.of("orders"), false, Duration.ofSeconds(5))),
+            "start should reuse IDE process instead of spawning duplicate"
+        );
+        Assert.assertEquals(ProcessShell.StartDisposition.REUSED_UNMANAGED, startRes.outcomes().get(0).disposition(), "start reuses UNMANAGED IDE process");
+        Assert.assertEquals(0, processRunner.spawnedRequests().size(), "zero processes spawned");
+
+        // 5. procomp restart (both bare and explicit) spares the IDE process and spawns ZERO duplicates
+        ProcessShell.RestartResult bareRestart = Assert.assertOk(
+            shell.restart(project, new ProcessShell.RestartRequest(List.of(), false, Duration.ofSeconds(5))),
+            "bare restart ignores orphaned dead record shadowed by IDE"
+        );
+        Assert.assertTrue(bareRestart.outcomes().isEmpty(), "bare restart has no running Managed targets");
+        ProcessShell.RestartResult explicitRestart = Assert.assertOk(
+            shell.restart(project, new ProcessShell.RestartRequest(List.of("orders"), false, Duration.ofSeconds(5))),
+            "explicit restart spares IDE process"
+        );
+        Assert.assertEquals(ProcessShell.RestartDisposition.SPARED_UNMANAGED, explicitRestart.outcomes().get(0).disposition(), "explicit restart spares UNMANAGED IDE");
+        Assert.assertEquals(0, processRunner.spawnedRequests().size(), "restart spawns zero processes");
+        Assert.assertTrue(processRunner.isAlive(7777L), "IDE process remains alive after restart");
+
+        // 6. procomp stop spares the IDE process
+        ProcessShell.StopResult stopRes = Assert.assertOk(
+            shell.stop(project, new ProcessShell.StopRequest(List.of("orders"), false, false, Duration.ofSeconds(5))),
+            "stop succeeds without killing IDE process"
+        );
+        Assert.assertEquals(ProcessShell.StopDisposition.SPARED_UNMANAGED, stopRes.outcomes().get(0).disposition(), "stop spares UNMANAGED IDE process");
+        Assert.assertTrue(processRunner.isAlive(7777L), "IDE process remains alive");
+    }
+
+    public static void testStartWaitReportsProcessExitedWhenBootingIdeExitsWithOrphanedManagedRecord() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadSampleProject(root, "secret");
+        InMemoryStateStore stateStore = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(Instant.parse("2026-02-23T12:00:00Z"));
+        FakeProcessRunner processRunner = new FakeProcessRunner(clock);
+        FakePortScanner portScanner = new FakePortScanner();
+        FakeHttpClient httpClient = new FakeHttpClient(); // 9001 health fails -> IDE is STARTING
+        FakeProjectFiles projectFiles = new FakeProjectFiles()
+            .withDirectory(root.resolve("orders"))
+            .withFile(root.resolve("orders/build/libs/orders.jar"), clock.now());
+
+        // Seed orphaned dead Managed record (PID 6300)
+        ManagedProcessRecord orphanedManaged = new ManagedProcessRecord.Running(
+            6300L, clock.now().minusSeconds(3600), List.of("java", "-jar", "orders.jar"), Optional.empty(),
+            stateStore.logPath("acme", ProcessKey.service("orders"), false),
+            stateStore.logPath("acme", ProcessKey.service("orders"), true)
+        );
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.service("orders"), orphanedManaged), "seed orphaned managed record");
+
+        // Booting IDE process (PID 7777) on port 9001
+        portScanner.bind(9001, 7777L);
+        processRunner.registerProcess(new ObservedProcess(
+            7777L,
+            true,
+            Optional.of(clock.now()),
+            Optional.of("java -Dserver.port=9001 com.acme.OrdersApp"),
+            List.of(),
+            List.of(new ParentProcess(2200L, Optional.of("idea64.exe"), Optional.of("idea64.exe"))),
+            Optional.empty(),
+            Optional.of("java")
+        ));
+
+        // On first sleep during waitUntilHealthy, the booting IDE process exits and releases port 9001
+        clock.onSleep(step -> {
+            if (step == 1) {
+                portScanner.unbind(9001);
+                processRunner.stopTree(7777L, Duration.ofSeconds(1));
+            }
+            return true;
+        });
+
+        ProcessShell shell = new ProcessShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, new RecordingObserver());
+        DomainError err = Assert.assertErr(
+            shell.start(project, new ProcessShell.StartRequest(List.of("orders"), false, Duration.ofSeconds(5))),
+            "start fails when reused booting IDE exits"
+        );
+        Assert.assertEquals("PROCESS_EXITED", err.code(), "reports PROCESS_EXITED instead of PROCESS_CRASHED blaming old Managed PID");
+        Assert.assertNotContains(err.message(), "6300", "error message does not blame old dead Managed PID");
+        Assert.assertEquals(0, processRunner.spawnedRequests().size(), "no duplicate process spawned");
+    }
+
+    public static void testStopKillConflictAlsoCleansOrphanedManagedRecord() {
+        Path root = Path.of("C:/work/acme").toAbsolutePath().normalize();
+        Project project = loadSampleProject(root, "secret");
+        InMemoryStateStore stateStore = new InMemoryStateStore();
+        FakeClock clock = new FakeClock(Instant.parse("2026-02-23T12:00:00Z"));
+        FakeProcessRunner processRunner = new FakeProcessRunner(clock);
+        FakePortScanner portScanner = new FakePortScanner();
+        FakeHttpClient httpClient = new FakeHttpClient(); // failing health -> CONFLICT
+        FakeProjectFiles projectFiles = new FakeProjectFiles()
+            .withDirectory(root.resolve("orders"));
+
+        // Seed orphaned dead Managed record (PID 6300)
+        ManagedProcessRecord orphanedManaged = new ManagedProcessRecord.Running(
+            6300L, clock.now().minusSeconds(3600), List.of("java", "-jar", "orders.jar"), Optional.empty(),
+            stateStore.logPath("acme", ProcessKey.service("orders"), false),
+            stateStore.logPath("acme", ProcessKey.service("orders"), true)
+        );
+        Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.service("orders"), orphanedManaged), "seed orphaned managed record");
+
+        // Unrelated non-IDE Conflict process (PID 8888) on port 9001
+        portScanner.bind(9001, 8888L);
+        processRunner.registerProcess(new ObservedProcess(
+            8888L,
+            true,
+            Optional.of(clock.now()),
+            Optional.of("python -m http.server 9001"),
+            List.of(),
+            List.of(new ParentProcess(100L, Optional.of("bash"), Optional.of("bash"))),
+            Optional.empty(),
+            Optional.of("python")
+        ));
+
+        ProcessShell shell = new ProcessShell(stateStore, processRunner, portScanner, httpClient, projectFiles, clock, new RecordingObserver());
+
+        // Stop with explicit --kill-conflict consent kills Conflict AND deletes orphaned Managed record
+        ProcessShell.StopResult stopRes = Assert.assertOk(
+            shell.stop(project, new ProcessShell.StopRequest(List.of("orders"), false, true, Duration.ofSeconds(5))),
+            "stop with killConflict succeeds"
+        );
+        Assert.assertEquals(ProcessShell.StopDisposition.KILLED_CONFLICT, stopRes.outcomes().get(0).disposition(), "killed conflict");
+        Assert.assertFalse(processRunner.isAlive(8888L), "conflict PID terminated");
+        portScanner.unbind(9001);
+        Assert.assertEquals(
+            Optional.empty(),
+            Assert.assertOk(stateStore.readManagedProcess("acme", ProcessKey.service("orders")), "read managed record after conflict kill"),
+            "orphaned managed record deleted"
+        );
+
+        // Subsequent discovery transitions cleanly to NONE / STOPPED (not MANAGED / CRASHED)
+        DiscoveryResult afterStop = Assert.assertOk(shell.discoverService(project, "orders"), "discover after conflict kill");
+        Assert.assertEquals(Ownership.NONE, afterStop.ownership(), "cleanly NONE after conflict kill");
+        Assert.assertEquals(HealthState.STOPPED, afterStop.health(), "cleanly STOPPED after conflict kill");
     }
 }

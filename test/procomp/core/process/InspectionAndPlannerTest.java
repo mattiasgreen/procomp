@@ -47,11 +47,7 @@ public final class InspectionAndPlannerTest {
         );
         DiscoveryResult discovery = DiscoveryEngine.discover(new DiscoveryInput(
             target,
-            Optional.of(rec),
-            Optional.empty(),
-            Optional.of(proc),
-            new HealthCheck.HttpResult(200, "OK"),
-            Optional.of(T1),
+            new DiscoveryEvidence.ManagedAlive(rec, proc, new HealthCheck.HttpResult(200, "OK"), Optional.of(T1)),
             T1
         ));
 
@@ -108,30 +104,34 @@ public final class InspectionAndPlannerTest {
         PortBinding binding = new PortBinding(9001, Optional.of(5501L), "127.0.0.1:9001");
 
         DiscoveryResult noneStopped = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.empty(), Optional.empty(), HealthCheck.None.INSTANCE, Optional.empty(), T1
+            target, DiscoveryEvidence.PortFree.INSTANCE, T1
         ));
         DiscoveryResult managedHealthy = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(rec), Optional.empty(), Optional.of(aliveProc), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target, new DiscoveryEvidence.ManagedAlive(rec, aliveProc, new HealthCheck.HttpResult(200, "OK"), Optional.empty()), T1
         ));
         DiscoveryResult managedStarting = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(rec), Optional.empty(), Optional.of(aliveProc), new HealthCheck.HttpResult(503, "Unavailable"), Optional.empty(), T1
+            target, new DiscoveryEvidence.ManagedAlive(rec, aliveProc, new HealthCheck.HttpResult(503, "Unavailable"), Optional.empty()), T1
         ));
         DiscoveryResult managedStopping = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(stoppingRec), Optional.empty(), Optional.of(aliveProc), new HealthCheck.HttpFailure("refused"), Optional.empty(), T1.plusSeconds(3)
+            target, new DiscoveryEvidence.ManagedAlive(stoppingRec, aliveProc, new HealthCheck.HttpFailure("refused"), Optional.empty()), T1.plusSeconds(3)
         ));
         DiscoveryResult managedCrashed = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(rec), Optional.empty(), Optional.empty(), HealthCheck.None.INSTANCE, Optional.empty(), T1
+            target, new DiscoveryEvidence.ManagedDead(rec), T1
         ));
         DiscoveryResult unmanagedHealthy = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(binding), Optional.of(ideProc), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target, new DiscoveryEvidence.PortOccupied(binding, Optional.of(ideProc), new HealthCheck.HttpResult(200, "OK")), T1
         ));
         DiscoveryResult unmanagedStarting = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(binding), Optional.of(ideProc), new HealthCheck.HttpFailure("refused"), Optional.empty(), T1
+            target, new DiscoveryEvidence.PortOccupied(binding, Optional.of(ideProc), new HealthCheck.HttpFailure("refused")), T1
         ));
         DiscoveryResult conflict = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(new PortBinding(9001, Optional.of(7777L), "127.0.0.1:9001")),
-            Optional.of(new ObservedProcess(7777L, true, Optional.of(T0), Optional.of("python"), List.of(), List.of(), Optional.empty(), Optional.of("python"))),
-            new HealthCheck.HttpFailure("refused"), Optional.empty(), T1
+            target,
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9001, Optional.of(7777L), "127.0.0.1:9001"),
+                Optional.of(new ObservedProcess(7777L, true, Optional.of(T0), Optional.of("python"), List.of(), List.of(), Optional.empty(), Optional.of("python"))),
+                new HealthCheck.HttpFailure("refused")
+            ),
+            T1
         ));
 
         Assert.assertEquals(ProcessPlanner.StartAction.SPAWN, ProcessPlanner.planStart(noneStopped), "NONE -> SPAWN");
@@ -221,7 +221,7 @@ public final class InspectionAndPlannerTest {
             Optional.of("C:\\Program Files\\Java\\jdk-25\\bin\\java.exe")
         );
         DiscoveryResult discWithoutNmt = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(rec), Optional.empty(), Optional.of(jvmWithoutNmt), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target, new DiscoveryEvidence.ManagedAlive(rec, jvmWithoutNmt, new HealthCheck.HttpResult(200, "OK"), Optional.empty()), T1
         ));
         InspectionReport reportWithoutNmt = DiscoveryEngine.inspect(
             target, discWithoutNmt, Optional.of(rec), Optional.of("LOCAL"), Optional.empty(), T1
@@ -240,8 +240,13 @@ public final class InspectionAndPlannerTest {
             List.of("-XX:NativeMemoryTracking=summary", "-jar", "orders.jar"), List.of(), Optional.empty(), Optional.of("java")
         );
         DiscoveryResult discWithNmt = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(new PortBinding(9001, Optional.of(4202L), "127.0.0.1:9001")),
-            Optional.of(jvmWithNmt), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target,
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9001, Optional.of(4202L), "127.0.0.1:9001"),
+                Optional.of(jvmWithNmt),
+                new HealthCheck.HttpResult(200, "OK")
+            ),
+            T1
         ));
         InspectionReport reportWithNmt = DiscoveryEngine.inspect(
             target, discWithNmt, Optional.empty(), Optional.of("LOCAL"), Optional.empty(), T1
@@ -256,8 +261,13 @@ public final class InspectionAndPlannerTest {
             List.of("-XX:NativeMemoryTracking=off", "-jar", "orders.jar"), List.of(), Optional.empty(), Optional.of("java")
         );
         DiscoveryResult discNmtOff = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(new PortBinding(9001, Optional.of(4203L), "127.0.0.1:9001")),
-            Optional.of(jvmNmtOff), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target,
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9001, Optional.of(4203L), "127.0.0.1:9001"),
+                Optional.of(jvmNmtOff),
+                new HealthCheck.HttpResult(200, "OK")
+            ),
+            T1
         ));
         InspectionReport reportNmtOff = DiscoveryEngine.inspect(
             target, discNmtOff, Optional.empty(), Optional.of("LOCAL"), Optional.empty(), T1
@@ -270,8 +280,13 @@ public final class InspectionAndPlannerTest {
             List.of("server.js"), List.of(), Optional.empty(), Optional.of("node")
         );
         DiscoveryResult discNode = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.empty(), Optional.of(new PortBinding(9001, Optional.of(5500L), "127.0.0.1:9001")),
-            Optional.of(nodeProc), new HealthCheck.HttpResult(200, "OK"), Optional.empty(), T1
+            target,
+            new DiscoveryEvidence.PortOccupied(
+                new PortBinding(9001, Optional.of(5500L), "127.0.0.1:9001"),
+                Optional.of(nodeProc),
+                new HealthCheck.HttpResult(200, "OK")
+            ),
+            T1
         ));
         InspectionReport reportNode = DiscoveryEngine.inspect(
             target, discNode, Optional.empty(), Optional.of("LOCAL"), Optional.empty(), T1
@@ -280,7 +295,7 @@ public final class InspectionAndPlannerTest {
 
         // 5. Stopped or crashed process gets empty list
         DiscoveryResult discCrashed = DiscoveryEngine.discover(new DiscoveryInput(
-            target, Optional.of(rec), Optional.empty(), Optional.empty(), HealthCheck.None.INSTANCE, Optional.empty(), T1
+            target, new DiscoveryEvidence.ManagedDead(rec), T1
         ));
         InspectionReport reportCrashed = DiscoveryEngine.inspect(
             target, discCrashed, Optional.of(rec), Optional.of("LOCAL"), Optional.empty(), T1

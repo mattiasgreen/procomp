@@ -49,8 +49,8 @@ Project
 `Discovery` determines what is running for a `Service` (or `Gateway`), who owns it, its `Health State`, and—when a `Repository` is configured—its local, zero-network Git state (branch, dirty/untracked count, ahead/behind counts, local fetch age from `.git/FETCH_HEAD` or `.git/HEAD`, and latest `Git Run`). It never mutates state and never makes network calls.
 
 1. Check if `procomp` has a recorded `Managed` PID for the `Service`:
-   - Alive → **`Managed`** (evaluate health; do **not** assume `STARTING`).
-   - Exited unexpectedly → **`Managed`** with `Health State = CRASHED`.
+   - Alive (matching PID and start time) → **`Managed`** (evaluate health; do **not** assume `STARTING`).
+   - Exited unexpectedly (or PID recycled after reboot) → if a live process is now listening on `localport`, fall through to step 2 (`Unmanaged` / `Conflict`); otherwise **`Managed`** with `Health State = CRASHED`.
 2. Otherwise, check if a process is listening on `localport`:
    - Passes the `Service`'s health check → **`Unmanaged`** (`HEALTHY`, optionally tagged `IDE` if an ancestor is a known IDE).
    - Health check not yet passing, **and** an ancestor is a known IDE (still booting in debugger) → **`Unmanaged`** (`STARTING`).
