@@ -1,0 +1,3 @@
+procomp.shell.ports.PortScanner.findListeners(java.util.Set) has no active caller in ..shell..
+procomp.shell.ports.ProjectFiles.matchesGlob(java.nio.file.Path, java.nio.file.Path, java.lang.String, java.util.Optional) has no active caller in ..shell..
+procomp.shell.ports.StateStore.projectStateDir(java.lang.String) has no active caller in ..shell..

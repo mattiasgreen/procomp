@@ -16,6 +16,7 @@ dependencies {
     testImplementation(rootProject)
     testImplementation(project(":e2e:scenarios"))
     testImplementation("com.microsoft.playwright:playwright:1.51.0")
+    testImplementation("com.deque.html.axe-core:playwright:4.10.2")
 
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")

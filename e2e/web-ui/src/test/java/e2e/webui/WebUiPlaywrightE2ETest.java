@@ -1,5 +1,8 @@
 package e2e.webui;
 
+import com.deque.html.axecore.playwright.AxeBuilder;
+import com.deque.html.axecore.results.AxeResults;
+import com.deque.html.axecore.results.Rule;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.microsoft.playwright.Browser;
@@ -1284,6 +1287,46 @@ final class WebUiPlaywrightE2ETest {
                 page.unroute("**/api/status**");
             }
         }
+    }
+
+    @Test
+    void accessibilityAuditHasZeroSeriousOrCriticalViolations() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+
+                assertNoSeriousOrCriticalAxeViolations("Services view");
+
+                page.locator("#nav-tab-logs").click();
+                assertThat(page.locator("#view-logs")).isVisible();
+
+                assertNoSeriousOrCriticalAxeViolations("Logs view");
+            }
+        }
+    }
+
+    private void assertNoSeriousOrCriticalAxeViolations(String viewName) {
+        AxeResults results = new AxeBuilder(page)
+            .withTags(List.of("wcag2a", "wcag2aa", "wcag21a", "wcag21aa"))
+            .analyze();
+        List<String> blocking = new ArrayList<>();
+        for (Rule violation : results.getViolations()) {
+            String impact = violation.getImpact() != null ? violation.getImpact() : "";
+            if ("critical".equalsIgnoreCase(impact) || "serious".equalsIgnoreCase(impact)) {
+                String sample = violation.getNodes().isEmpty()
+                    ? ""
+                    : " e.g. " + violation.getNodes().get(0).getTarget() + " -> " + violation.getNodes().get(0).getFailureSummary();
+                blocking.add("[" + impact + "] " + violation.getId() + ": " + violation.getHelp()
+                    + " (" + violation.getNodes().size() + " node(s))" + sample);
+            }
+        }
+        assertTrue(
+            blocking.isEmpty(),
+            "WCAG 2.1 AA serious/critical axe-core violations in " + viewName + ":\n" + String.join("\n", blocking)
+        );
     }
 
     private void clickHealthMenuAction(Locator row, String actionName) {

@@ -450,7 +450,7 @@ public final class OsProcessRunner implements ProcessRunner {
                 }
             }
         }
-        String javaHome = System.getenv("JAVA_HOME");
+        String javaHome = System.getProperty("java.home");
         if (javaHome != null && !javaHome.isBlank()) {
             Path fromHome = Path.of(javaHome, "bin", jcmdName);
             if (Files.isRegularFile(fromHome)) {

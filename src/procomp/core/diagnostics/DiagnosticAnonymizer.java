@@ -40,8 +40,8 @@ public final class DiagnosticAnonymizer {
     );
 
     private static final Pattern URL_PATTERN = Pattern.compile("(https?://)([^/\\s:]+)(:\\d+)?(/[^\\s\"']*)?");
-    private static final Pattern ARTIFACT_PATTERN = Pattern.compile("(?i)([a-z0-9._-]+\\.(?:jar|war|ear|zip|tar\\.gz|tgz))");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}");
+    private static final Pattern ARTIFACT_PATTERN = Pattern.compile("(?i)((?:[a-z0-9_-]+\\.)+(?:jar|war|ear|zip|tar\\.gz|tgz))");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("[a-zA-Z0-9._%+-]+@(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}");
     private static final Pattern BEARER_PATTERN = Pattern.compile("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}");
     private static final Pattern JWT_PATTERN = Pattern.compile("eyJ[A-Za-z0-9_-]{6,}\\.eyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}");
     private static final Pattern IPV4_PATTERN = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
