@@ -1,12 +1,26 @@
 {
   "version": 2,
   "skills": {
+    "adopt-factory-stack": {
+      "source": "mattiasgreen/base",
+      "commit": "9d601192272406d0436f1672e548d949a577bddc",
+      "sourceType": "github",
+      "skillPath": "skills/adopt-factory-stack/SKILL.md",
+      "computedHash": "e84f55fd156a7fa06df6c74770341c909d5cab558efdb17e8f36b59d637548a1"
+    },
     "ask-matt": {
       "source": "mattpocock/skills",
       "commit": "abeeaf95660ba9e8b7c753eb38f441ca707a8823",
       "sourceType": "github",
       "skillPath": "skills/engineering/ask-matt/SKILL.md",
       "computedHash": "7ff2383b40fe9d8f3e753d267d964fb2b44d120a948fd2a57c3b26ddfc318370"
+    },
+    "bootstrap-factory-stack": {
+      "source": "mattiasgreen/base",
+      "commit": "9d601192272406d0436f1672e548d949a577bddc",
+      "sourceType": "github",
+      "skillPath": "skills/bootstrap-factory-stack/SKILL.md",
+      "computedHash": "4068d543e04ba04513c0a4a71b0e825298f067719c11915f94bbe70fb022e6fb"
     },
     "chief-of-staff": {
       "source": "mattpocock/skills",
@@ -49,6 +63,13 @@
       "sourceType": "github",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "computedHash": "b78689833404148c769077355e12dbe5ad996a158a1e21e58ddf169e439d9d8c"
+    },
+    "frontend-vanilla-es6": {
+      "source": "mattiasgreen/base",
+      "commit": "9d601192272406d0436f1672e548d949a577bddc",
+      "sourceType": "github",
+      "skillPath": "skills/frontend-vanilla-es6/SKILL.md",
+      "computedHash": "3b89a7ab8dcdd3cf93dfb6bda9820f7a988ecfb873882cc3ff87534ca6f948dc"
     },
     "git-guardrails-claude-code": {
       "source": "mattpocock/skills",

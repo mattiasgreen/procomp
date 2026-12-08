@@ -187,7 +187,7 @@ public final class DiagnosticAnonymizer {
         }
 
         Optional<ProjectSnapshot> scrubbedSnapshot = input.snapshot().map(state::scrubSnapshot);
-        String projectLabel = state.projectAlias;
+        String projectLabel = State.PROJECT_ALIAS;
         HostMetadata safeHost = new HostMetadata(
             input.host().osFamily(),
             input.host().osArch(),
@@ -258,7 +258,7 @@ public final class DiagnosticAnonymizer {
     }
 
     private static final class State {
-        final String projectAlias = "project-01";
+        static final String PROJECT_ALIAS = "project-01";
         final Map<String, String> serviceAliases = new LinkedHashMap<>();
         final Map<String, String> profileAliases = new LinkedHashMap<>();
         final Map<String, String> builderAliases = new LinkedHashMap<>();
@@ -275,7 +275,7 @@ public final class DiagnosticAnonymizer {
         int tokenRedactions = 0;
 
         State(Project project, HostMetadata host) {
-            register(project.name(), projectAlias);
+            register(project.name(), PROJECT_ALIAS);
 
             List<String> sortedServices = new ArrayList<>(project.services().keySet());
             Collections.sort(sortedServices);

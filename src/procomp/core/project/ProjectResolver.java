@@ -327,7 +327,7 @@ public final class ProjectResolver {
             );
             if (rtEnvRes.isErr()) return rtEnvRes.castError();
             resolvedRuntimes.put(rtName, new RuntimeDefinition(
-                rtName, rt.command(), normalizeHealthPath(rt.healthPath()), rt.artifactGlob(),
+                rtName, rt.command(), rt.healthPath().flatMap(ProjectResolver::normalizeHealthPath), rt.artifactGlob(),
                 rt.artifactExclude(), rt.workingDir(), SecretEnv.of(okVal(rtEnvRes))
             ));
         }
@@ -649,7 +649,7 @@ public final class ProjectResolver {
             okVal(buildConfigRes),
             draft.repository(),
             draft.workingDir(),
-            normalizeHealthPath(okVal(healthRes)),
+            okVal(healthRes).flatMap(ProjectResolver::normalizeHealthPath),
             proxyPath,
             okVal(remoteUrlRes),
             artifactGlob,
@@ -848,7 +848,7 @@ public final class ProjectResolver {
         return Result.ok(Optional.of(new GatewayDefinition(
             gw.type(),
             gw.port(),
-            normalizeHealthPath(okVal(healthRes)),
+            okVal(healthRes).flatMap(ProjectResolver::normalizeHealthPath),
             okVal(cmdRes),
             workingDir,
             SecretEnv.of(gwEnv, gwEnvProvenance),
@@ -1223,8 +1223,9 @@ public final class ProjectResolver {
         return Result.ok(out);
     }
 
-    private static Optional<String> normalizeHealthPath(Optional<String> raw) {
-        return raw.map(String::trim).filter(s -> !s.isEmpty());
+    private static Optional<String> normalizeHealthPath(String raw) {
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? Optional.empty() : Optional.of(trimmed);
     }
 
     private static Result<String, DomainError> expandScalarAndHostEnv(

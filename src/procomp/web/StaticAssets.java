@@ -126,7 +126,10 @@ public final class StaticAssets {
     }
 
     private static boolean isJarFile(Path path) {
-        return Files.isRegularFile(path) && path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar");
+        Path fileName = path.getFileName();
+        return Files.isRegularFile(path)
+            && fileName != null
+            && fileName.toString().toLowerCase(Locale.ROOT).endsWith(".jar");
     }
 
     private static boolean hasClasspathIndex(ClassLoader classLoader, String resourcePrefix) {
@@ -250,7 +253,8 @@ public final class StaticAssets {
                 return AssetResult.Forbidden.INSTANCE;
             }
             byte[] bytes = Files.readAllBytes(realFile);
-            String contentType = mimeTypeFor(realFile.getFileName().toString());
+            Path realFileName = realFile.getFileName();
+            String contentType = mimeTypeFor(realFileName != null ? realFileName.toString() : "");
             return new AssetResult.Found(bytes, contentType, CACHE_CONTROL_NO_CACHE);
         } catch (IOException e) {
             return AssetResult.NotFound.INSTANCE;

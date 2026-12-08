@@ -2,15 +2,21 @@ import java.util.Locale
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 
+import java.nio.file.Path
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 plugins {
     java
+    pmd
     `maven-publish`
     signing
     id("com.diffplug.spotless") version "8.11.0"
     id("net.ltgt.errorprone") version "5.2.0"
+    id("com.github.spotbugs") version "6.1.7"
+    id("info.solidsoft.pitest") version "1.19.0-rc.1"
     id("com.gradleup.nmcp") version "1.6.2"
     id("com.gradleup.nmcp.aggregation") version "1.6.2"
 }
@@ -35,6 +41,7 @@ sourceSets {
     }
     test {
         java.setSrcDirs(listOf("test", "gradle-test"))
+        resources.setSrcDirs(listOf("config/archunit"))
     }
 }
 
@@ -47,10 +54,13 @@ dependencies {
     // ZERO implementation dependencies: src/ must remain pure JDK 25 for JEP 458 source launch.
     errorprone("com.google.errorprone:error_prone_core:2.52.0")
     errorprone("com.uber.nullaway:nullaway:0.14.3")
+    spotbugsPlugins("com.h3xstream.findsecbugs:findsecbugs-plugin:1.14.0")
     jsLint("com.google.javascript:closure-compiler:v20261123")
 
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("com.tngtech.archunit:archunit-junit5:1.4.1")
+    testImplementation("nu.validator:validator:20.7.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -67,6 +77,114 @@ tasks.named<JavaCompile>("compileJava") {
 
 tasks.named<JavaCompile>("compileTestJava") {
     options.errorprone.enabled = false
+}
+
+pmd {
+    toolVersion = "7.13.0"
+    isConsoleOutput = false
+    isIgnoreFailures = true
+    ruleSetFiles = files("config/pmd/ruleset.xml")
+    ruleSets = emptyList()
+}
+
+tasks.named("pmdTest") {
+    enabled = false
+}
+
+val verifyPmdRatchet by tasks.registering {
+    group = "verification"
+    description = "Enforces PMD brownfield ratchet: fails on any violation above config/pmd/baseline.properties."
+    dependsOn(tasks.named("pmdMain"))
+    val reportFile = layout.buildDirectory.file("reports/pmd/main.xml")
+    val baselineFile = layout.projectDirectory.file("config/pmd/baseline.properties")
+    val projectRootPath = layout.projectDirectory.asFile.toPath().toAbsolutePath().normalize()
+    inputs.file(reportFile).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(baselineFile).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.upToDateWhen { true }
+    doLast {
+        val baseline = mutableMapOf<String, Int>()
+        baselineFile.asFile.readLines(Charsets.UTF_8)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .forEach { line ->
+                val idx = line.lastIndexOf('=')
+                if (idx > 0) {
+                    baseline[line.substring(0, idx)] = line.substring(idx + 1).toInt()
+                }
+            }
+
+        val actual = mutableMapOf<String, Int>()
+        val xmlFile = reportFile.get().asFile
+        if (xmlFile.isFile) {
+            val dbf = DocumentBuilderFactory.newInstance()
+            val doc = dbf.newDocumentBuilder().parse(xmlFile)
+            val fileNodes = doc.getElementsByTagName("file")
+            for (i in 0 until fileNodes.length) {
+                val fileEl = fileNodes.item(i) as Element
+                val rawName = fileEl.getAttribute("name")
+                val rel = try {
+                    projectRootPath.relativize(Path.of(rawName).toAbsolutePath().normalize())
+                        .toString()
+                        .replace('\\', '/')
+                } catch (_: Exception) {
+                    rawName.replace('\\', '/')
+                }
+                val violations = fileEl.getElementsByTagName("violation")
+                for (j in 0 until violations.length) {
+                    val vEl = violations.item(j) as Element
+                    val rule = vEl.getAttribute("rule")
+                    val key = "$rel|$rule"
+                    actual[key] = (actual[key] ?: 0) + 1
+                }
+            }
+        }
+
+        val regressions = mutableListOf<String>()
+        for ((key, count) in actual.toSortedMap()) {
+            val allowed = baseline[key] ?: 0
+            if (count > allowed) {
+                regressions.add("$key: actual=$count > baseline=$allowed")
+            }
+        }
+        if (regressions.isNotEmpty()) {
+            throw GradleException(
+                "PMD ratchet failed with ${regressions.size} new/increased violation(s):\n" +
+                    regressions.joinToString("\n") { "  - $it" } +
+                    "\nSee build/reports/pmd/main.html for details."
+            )
+        }
+    }
+}
+
+spotbugs {
+    toolVersion = "4.10.5"
+    ignoreFailures = false
+    effort = com.github.spotbugs.snom.Effort.DEFAULT
+    reportLevel = com.github.spotbugs.snom.Confidence.MEDIUM
+    excludeFilter = file("config/spotbugs/exclude.xml")
+}
+
+tasks.withType<com.github.spotbugs.snom.SpotBugsTask>().configureEach {
+    reports.create("xml") {
+        required.set(true)
+    }
+    reports.create("html") {
+        required.set(true)
+    }
+}
+
+tasks.named("spotbugsTest") {
+    enabled = false
+}
+
+pitest {
+    pitestVersion.set("1.30.2")
+    junit5PluginVersion.set("1.2.3")
+    targetClasses.set(listOf("procomp.core.*"))
+    targetTests.set(listOf("procomp.JUnit5BridgeTest"))
+    mutationThreshold.set(60)
+    threads.set(4)
+    outputFormats.set(listOf("XML", "HTML"))
 }
 
 val testSourceSet = sourceSets.test.get()
@@ -124,6 +242,9 @@ val unitTest by tasks.registering(Test::class) {
     classpath = testSourceSet.runtimeClasspath
     useJUnitPlatform()
     inputs.dir(webAssetsDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(layout.projectDirectory.file("GLOSSARY.md")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(layout.projectDirectory.dir("docs")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(layout.projectDirectory.dir("config/archunit-freeze")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("procomp.levels", "1,2")
     systemProperty("procomp.levels", "1,2")
     systemProperty("junit.jupiter.execution.parallel.enabled", "true")
@@ -140,7 +261,9 @@ val integrationTest by tasks.registering(Test::class) {
     description = "Runs Level 3 platform and real-OS smoke integration tests sequentially."
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags("ring1")
+    }
     shouldRunAfter(unitTest)
     inputs.dir(webAssetsDir).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("procomp.levels", "3")
@@ -166,6 +289,11 @@ spotless {
         trimTrailingWhitespace()
         endWithNewline()
         removeUnusedImports()
+    }
+    format("web") {
+        target("web/**/*.js", "web/**/*.css", "web/**/*.html")
+        trimTrailingWhitespace()
+        endWithNewline()
     }
 }
 
@@ -202,8 +330,15 @@ val lintWebJs by tasks.registering(JavaExec::class) {
 
 val lint by tasks.registering {
     group = "verification"
-    description = "Fast inner-loop typecheck, Error Prone + NullAway static analysis, Web JS Closure check, and Spotless style check."
-    dependsOn(tasks.compileJava, tasks.compileTestJava, lintWebJs, tasks.named("spotlessCheck"))
+    description = "Fast inner-loop typecheck, Error Prone + NullAway, SpotBugs + FindSecBugs, PMD ratchet, Web JS Closure check, and Spotless style check."
+    dependsOn(
+        tasks.compileJava,
+        tasks.compileTestJava,
+        tasks.named("spotbugsMain"),
+        verifyPmdRatchet,
+        lintWebJs,
+        tasks.named("spotlessCheck"),
+    )
 }
 
 val fastCheck by tasks.registering {
