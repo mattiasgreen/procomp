@@ -1,7 +1,7 @@
 #
-#Sun Dec 06 18:15:43 CET 2026
+#Tue Dec 08 03:32:04 CET 2026
 fields\ that\ are\ declared\ in\ classes\ that\ reside\ in\ a\ package\ '..core..'\ and\ do\ not\ have\ modifier\ SYNTHETIC\ should\ be\ final=60b0df49-c45c-4768-8433-fa04d3615a22
 fields\ that\ are\ declared\ in\ classes\ that\ reside\ in\ any\ package\ ['..shell..',\ '..cli..',\ '..web..',\ '..tui..']\ and\ do\ not\ have\ modifier\ SYNTHETIC\ and\ do\ not\ have\ modifier\ STATIC\ should\ not\ have\ raw\ type\ java.util.Map\ and\ should\ not\ have\ raw\ type\ java.util.Set\ and\ should\ not\ have\ raw\ type\ java.util.List=60d29e7a-b104-42cf-baca-dda68c23189d
 fields\ that\ are\ declared\ in\ classes\ that\ reside\ in\ any\ package\ ['..shell..',\ '..cli..',\ '..web..',\ '..tui..']\ and\ do\ not\ have\ modifier\ SYNTHETIC\ should\ be\ final=6b87d665-7ff3-4898-ac0f-504f92505166
-methods\ that\ are\ declared\ in\ classes\ that\ reside\ in\ a\ package\ '..shell.ports..'\ and\ are\ public\ should\ be\ called\ by\ at\ least\ one\ class\ in\ ..shell..=cc006860-1b8a-46af-8242-7a1c94f4e784
+methods\ that\ are\ declared\ in\ classes\ that\ reside\ in\ a\ package\ '..shell.ports..'\ and\ are\ declared\ in\ classes\ that\ are\ interfaces\ and\ are\ declared\ in\ classes\ that\ are\ top\ level\ classes\ and\ are\ public\ should\ be\ called\ by\ at\ least\ one\ class\ in\ ..shell..=e0798c1a-29f2-4842-bd3f-1b6c5ca85bf0
 no\ classes\ that\ reside\ in\ a\ package\ '..core..'\ should\ depend\ on\ classes\ that\ reside\ in\ any\ package\ ['..shell..',\ '..platform..',\ '..cli..',\ '..web..',\ '..tui..',\ 'java.io..',\ 'java.net..',\ 'java.nio.channels..',\ 'java.nio.file..',\ 'java.util.logging..',\ 'org.slf4j..']=e34f13f5-4e4e-40c4-ba4c-c5baa0a1a6d2

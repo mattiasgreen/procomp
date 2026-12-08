@@ -182,7 +182,8 @@ pitest {
     junit5PluginVersion.set("1.2.3")
     targetClasses.set(listOf("procomp.core.*"))
     targetTests.set(listOf("procomp.JUnit5BridgeTest"))
-    mutationThreshold.set(60)
+    jvmArgs.set(listOf("-Dprocomp.fast=true"))
+    mutationThreshold.set(72)
     threads.set(4)
     outputFormats.set(listOf("XML", "HTML"))
 }

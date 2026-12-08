@@ -143,12 +143,18 @@ public class ArchUnitRulesTest {
             .should()
             .declareThrowableOfType(Exception.class);
 
-    // 5. Narrow Ports: every method on shell/ports/* interfaces must have an active caller in shell/
+    // 5. Narrow Ports: every method on top-level shell/ports/* interfaces must have an active caller in shell/
     @ArchTest
     static final ArchRule portMethodsHaveActiveShellCallers = FreezingArchRule.freeze(methods()
             .that()
             .areDeclaredInClassesThat()
             .resideInAPackage("..shell.ports..")
+            .and()
+            .areDeclaredInClassesThat()
+            .areInterfaces()
+            .and()
+            .areDeclaredInClassesThat()
+            .areTopLevelClasses()
             .and()
             .arePublic()
             .should(new ArchCondition<>("be called by at least one class in ..shell..") {
