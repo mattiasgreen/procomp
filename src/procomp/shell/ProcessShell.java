@@ -6,7 +6,6 @@ import procomp.core.process.DiagnosticCommandAdvisor;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.GcTargetResult;
 import procomp.core.process.GcTargetResult.TargetKind;
-import procomp.core.process.HealthState;
 import procomp.core.process.HostMemory;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ManagedProcessRecord;
@@ -586,7 +585,7 @@ public final class ProcessShell {
             return Result.err(err);
         }
         DiscoveryResult gwDisc = ((Result.Ok<DiscoveryContext, DomainError>) gwDiscRes).value().discovery();
-        if (gwDisc.ownership() != Ownership.NONE && gwDisc.health() != HealthState.CRASHED) {
+        if (gwDisc.ownership() != Ownership.NONE && gwDisc.lifecycle().isLive()) {
             return Result.ok(new StopResult(outcomes, GatewayStopOutcome.LEFT_RUNNING, gwDisc.pid(), failures, scopeDesc));
         }
         return Result.ok(new StopResult(outcomes, GatewayStopOutcome.NOT_RUNNING, Optional.empty(), failures, scopeDesc));
@@ -1130,7 +1129,7 @@ public final class ProcessShell {
         DiscoveryResult disc,
         Duration timeout
     ) {
-        if (!disc.health().isLive() || disc.pid().isEmpty()) {
+        if (!disc.lifecycle().isLive() || disc.pid().isEmpty()) {
             return GcTargetResult.skippedNotRunning(targetName, kind);
         }
         long pid = disc.pid().get();

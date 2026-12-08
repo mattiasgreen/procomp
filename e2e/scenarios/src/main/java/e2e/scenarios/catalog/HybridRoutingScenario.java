@@ -92,11 +92,12 @@ final class HybridRoutingScenario {
                                 JsonValue.JsonObject row = findServiceRow(root, localSvc);
                                 assertEquals("LOCAL", requireString(row, "route", localSvc), localSvc + " route");
                                 assertEquals("MANAGED", requireString(row, "owner", localSvc), localSvc + " owner");
+                                assertEquals("RUNNING", requireString(row, "state", localSvc), localSvc + " state");
                                 assertEquals("HEALTHY", requireString(row, "health", localSvc), localSvc + " health");
                             }
                             JsonValue.JsonObject pricing = findServiceRow(root, "pricing");
                             assertEquals("REMOTE", requireString(pricing, "route", "pricing"), "pricing route");
-                            assertEquals("STOPPED", requireString(pricing, "health", "pricing"), "pricing health");
+                            assertEquals("STOPPED", requireString(pricing, "state", "pricing"), "pricing state");
 
                             HttpProbeResult order = world.httpPost("/orders/create");
                             assertEquals(200, order.statusCode(), "POST /orders/create: " + order.body());
@@ -127,6 +128,7 @@ final class HybridRoutingScenario {
                                 "Gateway must be DRIFTED after route edit before reconcile");
                             JsonValue.JsonObject pricing = findServiceRow(root, "pricing");
                             assertEquals("LOCAL", requireString(pricing, "route", "pricing"), "pricing desired route");
+                            assertEquals("RUNNING", requireString(pricing, "state", "pricing"), "pricing state");
                             assertEquals("HEALTHY", requireString(pricing, "health", "pricing"), "pricing health");
 
                             HttpProbeResult preReconcile = world.httpPost("/orders/create");
@@ -179,7 +181,7 @@ final class HybridRoutingScenario {
                             JsonValue.JsonObject root = parseJsonObject(status.stdout(), "status --json");
                             JsonValue.JsonObject pricing = findServiceRow(root, "pricing");
                             assertEquals("LOCAL", requireString(pricing, "route", "pricing"), "pricing route remains LOCAL");
-                            assertEquals("STOPPED", requireString(pricing, "health", "pricing"), "pricing health");
+                            assertEquals("STOPPED", requireString(pricing, "state", "pricing"), "pricing state");
 
                             HttpProbeResult failedPricing = world.httpGet("/pricing/quote");
                             assertTrue(failedPricing.is5xx(),

@@ -20,7 +20,7 @@ public final class DiagnosticCommandAdvisor {
 
     public static List<DiagnosticCommand> suggest(DiscoveryResult discovery) {
         Objects.requireNonNull(discovery, "discovery must not be null");
-        if (!discovery.health().isLive()) {
+        if (!discovery.lifecycle().isLive()) {
             return List.of();
         }
         if (discovery.pid().isEmpty() || discovery.process().isEmpty()) {

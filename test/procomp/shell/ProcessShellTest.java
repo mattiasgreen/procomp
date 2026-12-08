@@ -5,9 +5,10 @@ import procomp.core.common.DomainError;
 import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
 import procomp.core.process.DiscoveryResult;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.Ownership;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.project.Project;
 import procomp.core.routing.Route;
 import procomp.core.routing.RoutingTable;
@@ -82,7 +83,8 @@ public final class ProcessShellTest {
         InspectionReport ordersReport = Assert.assertOk(shell.inspect(project, "orders"), "inspect orders succeeds");
         Assert.assertEquals(Ownership.MANAGED, ordersReport.ownership(), "orders owner");
         Assert.assertEquals(Optional.of("procomp"), ordersReport.provenance(), "orders provenance");
-        Assert.assertEquals(HealthState.HEALTHY, ordersReport.health(), "orders health");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ordersReport.lifecycle(), "orders lifecycle");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), ordersReport.health(), "orders health");
         Assert.assertEquals(Optional.of("LOCAL"), ordersReport.desiredRoute(), "orders desiredRoute");
         Assert.assertEquals(Optional.of("OFFLINE"), ordersReport.liveGatewayRoute(), "orders liveGatewayRoute OFFLINE when gateway stopped");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(15)), ordersReport.uptime(), "orders uptime");
@@ -116,7 +118,8 @@ public final class ProcessShellTest {
         InspectionReport billingReport = Assert.assertOk(shell.inspect(project, "billing"), "inspect billing succeeds");
         Assert.assertEquals(Ownership.UNMANAGED, billingReport.ownership(), "billing owner UNMANAGED");
         Assert.assertEquals(Optional.of("IDE"), billingReport.provenance(), "billing provenance IDE");
-        Assert.assertEquals(HealthState.STARTING, billingReport.health(), "booting IDE billing is STARTING");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, billingReport.lifecycle(), "booting IDE billing is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), billingReport.health(), "booting IDE billing is UNHEALTHY");
         Assert.assertEquals(Optional.of("REMOTE"), billingReport.desiredRoute(), "billing route REMOTE");
 
         DomainError unknownErr = Assert.assertErr(shell.inspect(project, "ghost"), "inspect unknown service fails");
@@ -334,7 +337,8 @@ public final class ProcessShellTest {
         ProcessShell.StartServiceOutcome ordersOutcome = localStart.outcomes().get(0);
         Assert.assertEquals("orders", ordersOutcome.service(), "orders started");
         Assert.assertEquals(ProcessShell.StartDisposition.SPAWNED, ordersOutcome.disposition(), "orders spawned");
-        Assert.assertEquals(HealthState.HEALTHY, ordersOutcome.discovery().health(), "orders waited until HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ordersOutcome.discovery().lifecycle(), "orders waited until RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), ordersOutcome.discovery().health(), "orders waited until HEALTHY");
         Assert.assertEquals(2, clock.sleepCount(), "polled via clock.sleep until healthy");
 
         // Verify newest non-plain jar resolved and env passed to SpawnRequest
@@ -427,7 +431,8 @@ public final class ProcessShellTest {
             "booting IDE reused and waited until healthy"
         );
         Assert.assertEquals(ProcessShell.StartDisposition.REUSED_UNMANAGED, ideReuse.outcomes().get(0).disposition(), "reused unmanaged IDE");
-        Assert.assertEquals(HealthState.HEALTHY, ideReuse.outcomes().get(0).discovery().health(), "waited for IDE health");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ideReuse.outcomes().get(0).discovery().lifecycle(), "waited for IDE running");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), ideReuse.outcomes().get(0).discovery().health(), "waited for IDE health");
         Assert.assertEquals(0, processRunner.spawnedRequests().size(), "IDE process never duplicated");
 
         // 3. Crashed managed record gets replaced by a fresh spawn
@@ -876,7 +881,8 @@ public final class ProcessShellTest {
         // Before IDE starts: Discovery reports MANAGED / CRASHED
         DiscoveryResult beforeIde = Assert.assertOk(shell.discoverService(project, "orders"), "discover before IDE");
         Assert.assertEquals(Ownership.MANAGED, beforeIde.ownership(), "crashed managed record before IDE start");
-        Assert.assertEquals(HealthState.CRASHED, beforeIde.health(), "CRASHED before IDE start");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, beforeIde.lifecycle(), "CRASHED before IDE start");
+        Assert.assertEquals(Optional.empty(), beforeIde.health(), "CRASHED has no health");
 
         // 2. User starts orders from IntelliJ IDE on port 9001 (PID 7777)
         portScanner.bind(9001, 7777L);
@@ -896,7 +902,8 @@ public final class ProcessShellTest {
         DiscoveryResult afterIdeDirect = Assert.assertOk(shell.discoverService(project, "orders"), "discover after IDE");
         Assert.assertEquals(Ownership.UNMANAGED, afterIdeDirect.ownership(), "IDE process supersedes orphaned dead record");
         Assert.assertEquals(Optional.of("IDE"), afterIdeDirect.provenance(), "IDE provenance detected");
-        Assert.assertEquals(HealthState.HEALTHY, afterIdeDirect.health(), "IDE process is HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, afterIdeDirect.lifecycle(), "IDE process is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), afterIdeDirect.health(), "IDE process is HEALTHY");
         Assert.assertEquals(Optional.of(7777L), afterIdeDirect.pid(), "IDE PID reported");
 
         DiscoveryResult afterIdeWithNoneSnapshot = Assert.assertOk(
@@ -904,7 +911,8 @@ public final class ProcessShellTest {
             "discover with unscanned PortSnapshot.NONE"
         );
         Assert.assertEquals(Ownership.UNMANAGED, afterIdeWithNoneSnapshot.ownership(), "PortSnapshot.NONE path detects IDE process");
-        Assert.assertEquals(HealthState.HEALTHY, afterIdeWithNoneSnapshot.health(), "PortSnapshot.NONE path sees HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, afterIdeWithNoneSnapshot.lifecycle(), "PortSnapshot.NONE path sees RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), afterIdeWithNoneSnapshot.health(), "PortSnapshot.NONE path sees HEALTHY");
 
         // 3. procomp inspect reports live IDE process (not the dead managed record)
         InspectionReport inspected = Assert.assertOk(shell.inspect(project, "orders"), "inspect reports live IDE");
@@ -1047,6 +1055,7 @@ public final class ProcessShellTest {
         // Subsequent discovery transitions cleanly to NONE / STOPPED (not MANAGED / CRASHED)
         DiscoveryResult afterStop = Assert.assertOk(shell.discoverService(project, "orders"), "discover after conflict kill");
         Assert.assertEquals(Ownership.NONE, afterStop.ownership(), "cleanly NONE after conflict kill");
-        Assert.assertEquals(HealthState.STOPPED, afterStop.health(), "cleanly STOPPED after conflict kill");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, afterStop.lifecycle(), "cleanly STOPPED after conflict kill");
+        Assert.assertEquals(Optional.empty(), afterStop.health(), "STOPPED has no health");
     }
 }

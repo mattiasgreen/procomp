@@ -89,7 +89,7 @@ public final class DiscoveryEngine {
                 target.name(),
                 ProcessState.Stopped.INSTANCE,
                 healthEndpoint,
-                describeHealth(target, HealthState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
+                describeHealth(target, ProcessLifecycleState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
             );
         };
     }
@@ -117,20 +117,20 @@ public final class DiscoveryEngine {
                 target.name(),
                 state,
                 healthEndpoint,
-                describeHealth(target, HealthState.STOPPING, Optional.of(rec.pid()), alive.healthCheck())
+                describeHealth(target, ProcessLifecycleState.STOPPING, Optional.of(rec.pid()), alive.healthCheck())
             );
         }
 
-        boolean healthy = isHealthy(target, true, alive.healthCheck());
+        HealthStatus healthStatus = isHealthy(target, true, alive.healthCheck())
+            ? HealthStatus.HEALTHY
+            : HealthStatus.UNHEALTHY;
         boolean stale = isStale(rec, alive.latestArtifactTimestamp());
-        ProcessState state = healthy
-            ? new ProcessState.Managed.Healthy(rec.pid(), startedAt, stale, aliveProc)
-            : new ProcessState.Managed.Starting(rec.pid(), startedAt, stale, aliveProc);
+        ProcessState state = new ProcessState.Managed.Running(rec.pid(), startedAt, stale, aliveProc, healthStatus);
         return new DiscoveryResult(
             target.name(),
             state,
             healthEndpoint,
-            describeHealth(target, state.health(), Optional.of(rec.pid()), alive.healthCheck())
+            describeHealth(target, ProcessLifecycleState.RUNNING, Optional.of(rec.pid()), alive.healthCheck())
         );
     }
 
@@ -148,21 +148,28 @@ public final class DiscoveryEngine {
 
         if (healthy) {
             String provenance = ideAncestor ? "IDE" : "shell";
-            ProcessState state = new ProcessState.Unmanaged.Healthy(provenance, pid, startedAt, listenerProc);
+            ProcessState state = new ProcessState.Unmanaged(provenance, pid, startedAt, listenerProc, HealthStatus.HEALTHY);
             return new DiscoveryResult(
                 target.name(),
                 state,
                 healthEndpoint,
-                describeHealth(target, HealthState.HEALTHY, pid, occupied.healthCheck())
+                describeHealth(target, ProcessLifecycleState.RUNNING, pid, occupied.healthCheck())
             );
         }
         if (ideAncestor && listenerProc.isPresent()) {
-            ProcessState state = new ProcessState.Unmanaged.Starting(listenerProc.get());
+            ObservedProcess ideProc = listenerProc.get();
+            ProcessState state = new ProcessState.Unmanaged(
+                "IDE",
+                Optional.of(ideProc.pid()),
+                ideProc.startTime(),
+                Optional.of(ideProc),
+                HealthStatus.UNHEALTHY
+            );
             return new DiscoveryResult(
                 target.name(),
                 state,
                 healthEndpoint,
-                describeHealth(target, HealthState.STARTING, pid, occupied.healthCheck())
+                describeHealth(target, ProcessLifecycleState.RUNNING, pid, occupied.healthCheck())
             );
         }
         ProcessState conflict = new ProcessState.Conflict(pid, startedAt, listenerProc);
@@ -170,7 +177,7 @@ public final class DiscoveryEngine {
             target.name(),
             conflict,
             healthEndpoint,
-            describeHealth(target, HealthState.STARTING, pid, occupied.healthCheck())
+            describeHealth(target, ProcessLifecycleState.RUNNING, pid, occupied.healthCheck())
         );
     }
 
@@ -185,7 +192,7 @@ public final class DiscoveryEngine {
                 target.name(),
                 ProcessState.Stopped.INSTANCE,
                 healthEndpoint,
-                describeHealth(target, HealthState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
+                describeHealth(target, ProcessLifecycleState.STOPPED, Optional.empty(), HealthCheck.None.INSTANCE)
             );
         }
 
@@ -194,14 +201,14 @@ public final class DiscoveryEngine {
             target.name(),
             crashed,
             healthEndpoint,
-            describeHealth(target, HealthState.CRASHED, Optional.of(rec.pid()), HealthCheck.None.INSTANCE)
+            describeHealth(target, ProcessLifecycleState.CRASHED, Optional.of(rec.pid()), HealthCheck.None.INSTANCE)
         );
     }
 
     public static Optional<Long> resolveRssBytes(DiscoveryResult discovery, java.util.Map<Long, Long> rssSnapshot) {
         Objects.requireNonNull(discovery, "discovery must not be null");
         Objects.requireNonNull(rssSnapshot, "rssSnapshot must not be null");
-        if (!discovery.health().isLive()) {
+        if (!discovery.lifecycle().isLive()) {
             return Optional.empty();
         }
         Optional<Long> direct = discovery.process().flatMap(ObservedProcess::rssBytes);
@@ -217,7 +224,7 @@ public final class DiscoveryEngine {
     ) {
         Objects.requireNonNull(discovery, "discovery must not be null");
         Objects.requireNonNull(memorySnapshot, "memorySnapshot must not be null");
-        if (!discovery.health().isLive()) {
+        if (!discovery.lifecycle().isLive()) {
             return ProcessMemory.EMPTY;
         }
         Optional<ProcessMemory> fromSnapshot = discovery.pid().map(memorySnapshot::get);
@@ -280,7 +287,7 @@ public final class DiscoveryEngine {
         Optional<Duration> uptime = discovery.uptime(now);
         Optional<String> commandLine = discovery.process()
             .flatMap(ObservedProcess::commandLine)
-            .or(() -> discovery.health() == HealthState.CRASHED
+            .or(() -> discovery.lifecycle() == ProcessLifecycleState.CRASHED
                 ? managedRecord.map(r -> String.join(" ", r.commandSummary()))
                 : Optional.empty());
         List<String> arguments = discovery.process()
@@ -298,6 +305,7 @@ public final class DiscoveryEngine {
             liveGatewayRoute,
             discovery.ownership(),
             discovery.provenance(),
+            discovery.lifecycle(),
             discovery.health(),
             discovery.pid(),
             uptime,
@@ -397,19 +405,19 @@ public final class DiscoveryEngine {
 
     static String describeHealth(
         ProcessTarget target,
-        HealthState health,
+        ProcessLifecycleState lifecycle,
         Optional<Long> pid,
         HealthCheck check
     ) {
-        if (health == HealthState.STOPPED) {
+        if (lifecycle == ProcessLifecycleState.STOPPED) {
             return target.port()
                 .map(p -> "No active listener on 127.0.0.1:" + p)
                 .orElse("No active process");
         }
-        if (health == HealthState.STOPPING) {
+        if (lifecycle == ProcessLifecycleState.STOPPING) {
             return "Process stopping" + pid.map(id -> " (PID " + id + ")").orElse("");
         }
-        if (health == HealthState.CRASHED) {
+        if (lifecycle == ProcessLifecycleState.CRASHED) {
             return "Process exited unexpectedly" + pid.map(id -> " (PID " + id + ")").orElse("");
         }
         if (target.healthEndpoint().isPresent()) {

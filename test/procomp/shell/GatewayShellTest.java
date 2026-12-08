@@ -7,8 +7,9 @@ import procomp.core.common.JsonValue;
 import procomp.core.common.Result;
 import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.RouteDrift;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.Ownership;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.project.Project;
 import procomp.core.routing.Route;
 import procomp.core.routing.RoutingTable;
@@ -65,7 +66,8 @@ public final class GatewayShellTest {
         );
         Assert.assertEquals(GatewayShell.GatewayStartDisposition.SPAWNED, started.disposition(), "disposition SPAWNED");
         Assert.assertEquals(Ownership.MANAGED, started.discovery().ownership(), "ownership MANAGED");
-        Assert.assertEquals(HealthState.HEALTHY, started.discovery().health(), "waited until HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, started.discovery().lifecycle(), "waited until RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), started.discovery().health(), "waited until HEALTHY");
         Assert.assertEquals(2, clock.sleepCount(), "polled via clock.sleep");
         Assert.assertEquals(1, processRunner.spawnedRequests().size(), "one gateway spawned");
         Assert.assertEquals("gw-secret-val", processRunner.spawnedRequests().get(0).envOverrides().get("GW_TOKEN"), "gateway env passed");
@@ -183,16 +185,18 @@ public final class GatewayShellTest {
         // 1. Offline status -> OFFLINE, empty drift; offline reconcile fails fast
         GatewayShell.GatewayStatusReport offlineStatus = Assert.assertOk(shell.status(project), "offline status succeeds");
         Assert.assertEquals(Ownership.NONE, offlineStatus.discovery().ownership(), "offline owner NONE");
-        Assert.assertEquals(HealthState.STOPPED, offlineStatus.discovery().health(), "offline health STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, offlineStatus.discovery().lifecycle(), "offline lifecycle STOPPED");
+        Assert.assertEquals(Optional.empty(), offlineStatus.discovery().health(), "offline health empty");
         Assert.assertEquals(GatewaySyncStatus.OFFLINE, offlineStatus.drift().syncStatus(), "offline syncStatus OFFLINE");
 
         DomainError offlineReconcileErr = Assert.assertErr(shell.reconcile(project), "reconcile fails fast when Gateway offline");
         Assert.assertEquals("GATEWAY_NOT_HEALTHY", offlineReconcileErr.code(), "GATEWAY_NOT_HEALTHY error code");
 
-        // 2. Start Managed Gateway detached, while STARTING -> status still OFFLINE and reconcile still fails fast
+        // 2. Start Managed Gateway detached, while UNHEALTHY -> status still OFFLINE and reconcile still fails fast
         Assert.assertOk(shell.start(project, new GatewayShell.GatewayStartRequest(true, Duration.ofSeconds(5))), "start -d");
         GatewayShell.GatewayStatusReport startingStatus = Assert.assertOk(shell.status(project), "starting status succeeds");
-        Assert.assertEquals(HealthState.STARTING, startingStatus.discovery().health(), "gateway STARTING");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, startingStatus.discovery().lifecycle(), "gateway RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), startingStatus.discovery().health(), "gateway UNHEALTHY");
         Assert.assertEquals(GatewaySyncStatus.OFFLINE, startingStatus.drift().syncStatus(), "STARTING gateway is OFFLINE for sync");
         Assert.assertEquals("GATEWAY_NOT_HEALTHY", Assert.assertErr(shell.reconcile(project), "reconcile fails when STARTING").code(), "STARTING fails reconcile");
 
@@ -229,7 +233,8 @@ public final class GatewayShellTest {
 
         Assert.assertOk(new RoutingShell(stateStore).updateRoutes(project, List.of("orders"), Route.LOCAL), "route orders local");
         GatewayShell.GatewayStatusReport driftedBefore = Assert.assertOk(shell.status(project), "status before reconcile");
-        Assert.assertEquals(HealthState.HEALTHY, driftedBefore.discovery().health(), "gateway HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, driftedBefore.discovery().lifecycle(), "gateway RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), driftedBefore.discovery().health(), "gateway HEALTHY");
         Assert.assertEquals(Optional.of(Duration.ofSeconds(45)), driftedBefore.uptime(), "uptime reported");
         Assert.assertEquals(GatewaySyncStatus.DRIFTED, driftedBefore.drift().syncStatus(), "DRIFTED before reconcile");
         Assert.assertEquals(
@@ -472,7 +477,8 @@ public final class GatewayShellTest {
         // 1. status sees UNMANAGED / HEALTHY (PID 6200)
         GatewayShell.GatewayStatusReport status = Assert.assertOk(shell.status(project), "gateway status succeeds");
         Assert.assertEquals(Ownership.UNMANAGED, status.discovery().ownership(), "external gateway supersedes dead record");
-        Assert.assertEquals(HealthState.HEALTHY, status.discovery().health(), "external gateway is HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, status.discovery().lifecycle(), "external gateway is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), status.discovery().health(), "external gateway is HEALTHY");
         Assert.assertEquals(Optional.of(6200L), status.discovery().pid(), "external gateway PID");
 
         // 2. start reuses external gateway without spawning duplicates

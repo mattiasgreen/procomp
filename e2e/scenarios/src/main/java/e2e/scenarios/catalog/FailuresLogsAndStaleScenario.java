@@ -74,7 +74,7 @@ final class FailuresLogsAndStaleScenario {
                             assertNoSecretLeak(status.stdout(), "status --json");
                             JsonValue.JsonObject root = parseJsonObject(status.stdout(), "status --json");
                             JsonValue.JsonObject orders = findServiceRow(root, "orders");
-                            assertEquals("CRASHED", requireString(orders, "health", "orders"), "orders health");
+                            assertEquals("CRASHED", requireString(orders, "state", "orders"), "orders state");
 
                             CliResult errLogs = assertCliOk(world.runProcomp("logs", "orders", "--err"), "logs --err");
                             assertNoSecretLeak(errLogs.stdout(), "logs orders --err");

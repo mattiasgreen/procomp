@@ -325,7 +325,8 @@ public final class StatusCliTest {
         Assert.assertEquals("CONFLICT", ((JsonValue.JsonString) payments.get("owner").orElseThrow()).value(), "payments CONFLICT");
 
         JsonValue.JsonObject inventory = (JsonValue.JsonObject) services.get(3);
-        Assert.assertEquals("CRASHED", ((JsonValue.JsonString) inventory.get("health").orElseThrow()).value(), "inventory CRASHED");
+        Assert.assertEquals("CRASHED", ((JsonValue.JsonString) inventory.get("state").orElseThrow()).value(), "inventory CRASHED");
+        Assert.assertEquals(JsonValue.JsonNull.INSTANCE, inventory.get("health").orElseThrow(), "crashed health null");
         Assert.assertEquals(JsonValue.JsonNull.INSTANCE, inventory.get("uptimeSeconds").orElseThrow(), "crashed uptimeSeconds null");
     }
 

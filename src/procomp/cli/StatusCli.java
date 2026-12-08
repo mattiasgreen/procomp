@@ -67,7 +67,8 @@ public final class StatusCli {
                     row.service(),
                     row.route().name(),
                     formatOwner(row.ownership(), row.provenance()),
-                    row.health().name(),
+                    row.lifecycle().name(),
+                    row.health().map(Enum::name).orElse("-"),
                     row.build().displayState().name(),
                     row.git().map(g -> g.compactDisplay()).orElse("NO_REPO"),
                     row.port().map(Object::toString).orElse("-"),
@@ -80,7 +81,7 @@ public final class StatusCli {
             }
             CliFormat.renderTable(
                 out,
-                List.of("SERVICE", "ROUTE", "OWNER", "HEALTH", "BUILD", "GIT", "PORT", "PID", "UPTIME", "RSS", "PRIVATE", "STALE"),
+                List.of("SERVICE", "ROUTE", "OWNER", "STATE", "HEALTH", "BUILD", "GIT", "PORT", "PID", "UPTIME", "RSS", "PRIVATE", "STALE"),
                 rows
             );
         }
@@ -158,7 +159,8 @@ public final class StatusCli {
         }
         GatewayStatusReport report = summary.report().get();
         String owner = formatOwner(report.discovery().ownership(), report.discovery().provenance());
-        String health = report.discovery().health().name();
+        String state = report.discovery().lifecycle().name()
+            + report.discovery().health().map(h -> " (" + h.name() + ")").orElse("");
         String pidPart = report.discovery().pid().map(p -> ", PID " + p).orElse("");
         String rssPart = report.rssBytes().map(b -> ", " + CliFormat.formatBytes(b) + " RSS").orElse("");
         String privPart = report.privateBytes().map(b -> ", " + CliFormat.formatBytes(b) + " Private").orElse("");
@@ -168,7 +170,7 @@ public final class StatusCli {
             case OFFLINE -> "OFFLINE";
             case DRIFTED -> "DRIFTED (" + (drift.drifted().size() + drift.staleMappings().size()) + ")";
         };
-        return "Gateway: port " + report.gateway().port() + ", " + owner + ", " + health + pidPart + rssPart + privPart + ", " + syncLabel;
+        return "Gateway: port " + report.gateway().port() + ", " + owner + ", " + state + pidPart + rssPart + privPart + ", " + syncLabel;
     }
 
     private static String formatOwner(Ownership ownership, Optional<String> provenance) {

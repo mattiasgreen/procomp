@@ -9,7 +9,7 @@ import procomp.core.gateway.GatewayPlan;
 import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.WireMockMapping;
 import procomp.core.process.DiscoveryResult;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.PortSnapshot;
 import procomp.core.process.ProcessMemory;
@@ -324,7 +324,7 @@ public final class GatewayShell {
         Map<Long, ProcessMemory> memorySnapshot
     ) {
         String mappingsBody = "";
-        boolean healthy = discovery.health() == HealthState.HEALTHY;
+        boolean healthy = discovery.isHealthy();
         if (healthy) {
             Result<String, DomainError> fetchRes = fetchMappingsJson(gateway);
             if (fetchRes instanceof Result.Err<String, DomainError>(DomainError err)) {
@@ -368,12 +368,19 @@ public final class GatewayShell {
             return Result.err(err);
         }
         DiscoveryResult discovery = ((Result.Ok<DiscoveryContext, DomainError>) discRes).value().discovery();
-        if (discovery.health() != HealthState.HEALTHY) {
+        if (!discovery.isHealthy()) {
+            String statusLabel = discovery.health()
+                .map(HealthStatus::name)
+                .orElse(discovery.lifecycle().name());
+            Map<String, String> details = new java.util.LinkedHashMap<>();
+            details.put("state", discovery.lifecycle().name());
+            discovery.health().ifPresent(h -> details.put("health", h.name()));
+            details.put("owner", discovery.ownership().name());
             return Result.err(DomainError.of(
                 "GATEWAY_NOT_HEALTHY",
-                "Gateway is " + discovery.health().name() + " (" + discovery.ownership().name()
+                "Gateway is " + statusLabel + " (" + discovery.ownership().name()
                     + "); Gateway must be HEALTHY before Reconciliation.",
-                Map.of("health", discovery.health().name(), "owner", discovery.ownership().name())
+                Map.copyOf(details)
             ));
         }
 

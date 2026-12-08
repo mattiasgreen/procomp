@@ -377,18 +377,27 @@ function formatBytes(bytes) {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-function healthBadgeClass(health) {
-  switch (health) {
-    case 'HEALTHY':
-      return 'badge-healthy';
-    case 'STARTING':
-      return 'badge-starting';
+function stateBadgeClass(lifecycle) {
+  switch (lifecycle) {
+    case 'RUNNING':
+      return 'badge-local';
     case 'STOPPING':
       return 'badge-stopping';
     case 'CRASHED':
       return 'badge-crashed';
     case 'STOPPED':
       return 'badge-stopped';
+    default:
+      return 'badge-neutral';
+  }
+}
+
+function healthBadgeClass(health) {
+  switch (health) {
+    case 'HEALTHY':
+      return 'badge-healthy';
+    case 'UNHEALTHY':
+      return 'badge-starting';
     default:
       return 'badge-neutral';
   }
@@ -461,17 +470,17 @@ function sortServicesLocalFirst(services) {
     .map((item) => item.row);
 }
 
-function targetDotClass(health) {
-  switch (health) {
-    case 'HEALTHY':
-      return 'target-dot-healthy';
-    case 'STARTING':
-      return 'target-dot-starting';
-    case 'CRASHED':
-      return 'target-dot-crashed';
-    default:
-      return 'target-dot-stopped';
+function targetDotClass(lifecycle, health) {
+  if (lifecycle === 'CRASHED') {
+    return 'target-dot-crashed';
   }
+  if (lifecycle === 'STOPPED' || !lifecycle) {
+    return 'target-dot-stopped';
+  }
+  if (health === 'HEALTHY') {
+    return 'target-dot-healthy';
+  }
+  return 'target-dot-starting';
 }
 
 function hasBuildRunLogs(displayState) {
@@ -797,8 +806,9 @@ function renderGateway() {
   dom.gatewayOwner.textContent = ownerLabel;
   dom.gatewayOwner.className = `badge ${ownerBadgeClass(gw.owner)}`;
 
-  dom.gatewayHealth.textContent = gw.health || 'STOPPED';
-  dom.gatewayHealth.className = `badge ${healthBadgeClass(gw.health)}`;
+  const gwBadgeText = gw.state === 'RUNNING' && gw.health ? gw.health : (gw.state || 'STOPPED');
+  dom.gatewayHealth.textContent = gwBadgeText;
+  dom.gatewayHealth.className = `badge ${gw.state === 'RUNNING' && gw.health ? healthBadgeClass(gw.health) : stateBadgeClass(gw.state || 'STOPPED')}`;
   dom.gatewayHealth.title = gw.healthResponse || gw.healthEndpoint || '';
 
   dom.gatewaySync.textContent = gw.syncStatus || 'OFFLINE';
@@ -840,7 +850,7 @@ function renderGateway() {
     dom.btnGatewayStop.title = 'Gateway Process is not running';
     dom.btnGatewayRestart.disabled = false;
     dom.btnGatewayRestart.title = 'Start Managed Gateway Process';
-  } else if (gw.health === 'STOPPING') {
+  } else if (gw.state === 'STOPPING') {
     dom.btnGatewayStop.disabled = true;
     dom.btnGatewayStop.title = 'Gateway Process is stopping';
     dom.btnGatewayRestart.disabled = true;
@@ -1093,7 +1103,7 @@ function renderServices() {
   if (services.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services defined in this Project.');
-    td.colSpan = 12;
+    td.colSpan = 13;
     tr.append(td);
     dom.servicesTbody.append(tr);
     renderBulkActionsBar();
@@ -1103,7 +1113,7 @@ function renderServices() {
   if (filtered.length === 0) {
     const tr = el('tr');
     const td = el('td', 'empty-cell', 'No Services match the current filter.');
-    td.colSpan = 12;
+    td.colSpan = 13;
     tr.append(td);
     dom.servicesTbody.append(tr);
     renderBulkActionsBar();
@@ -1183,34 +1193,50 @@ function renderServices() {
       tdOwner.append(el('span', 'provenance-tag', row.provenance));
     }
 
-    // HEALTH (+ inline STALE tag) — clickable pill opens Process actions popover
-    const tdHealth = el('td');
-    const healthWrap = el('div', 'health-cell-wrap');
-    const healthSpinning = isCellBusy(row, 'health');
-    const healthBtn = el('button', `badge badge-clickable badge-pill-trigger ${healthBadgeClass(row.health)}`);
-    healthBtn.type = 'button';
-    healthBtn.dataset.service = row.service;
-    healthBtn.dataset.pill = 'health';
-    healthBtn.setAttribute('aria-haspopup', 'menu');
-    if (healthSpinning) {
-      healthBtn.append(el('span', 'cell-spinner'));
+    // STATE (+ inline STALE tag) — clickable pill opens Process actions popover; spins only on active transitions
+    const tdState = el('td');
+    const stateWrap = el('div', 'health-cell-wrap');
+    const stateSpinning = isCellBusy(row, 'health');
+    const lifecycleState = row.state || 'STOPPED';
+    const stateBtn = el('button', `badge badge-clickable badge-pill-trigger ${stateBadgeClass(lifecycleState)}`);
+    stateBtn.type = 'button';
+    stateBtn.dataset.service = row.service;
+    stateBtn.dataset.pill = 'state';
+    stateBtn.setAttribute('aria-haspopup', 'menu');
+    if (stateSpinning) {
+      stateBtn.append(el('span', 'cell-spinner'));
     }
-    healthBtn.append(document.createTextNode(row.health));
-    const healthTip = [row.healthEndpoint, row.healthNote].filter(Boolean).join(' — ');
-    healthBtn.title = healthTip
-      ? `${healthTip} — Click for Process actions`
-      : `Click for Process actions (${row.service})`;
-    healthBtn.addEventListener('click', (event) => {
+    stateBtn.append(document.createTextNode(lifecycleState));
+    stateBtn.title = `Click for Process actions (${row.service})`;
+    stateBtn.addEventListener('click', (event) => {
       event.stopPropagation();
-      openPillMenu('health', row, healthBtn);
+      openPillMenu('health', row, stateBtn);
     });
-    healthWrap.append(healthBtn);
+    stateWrap.append(stateBtn);
     if (row.stale) {
       const staleBadge = el('span', 'badge badge-stale', 'STALE');
       staleBadge.title = 'Managed Process was started before the latest Artifact was built — restart Process';
-      healthWrap.append(staleBadge);
+      stateWrap.append(staleBadge);
     }
-    tdHealth.append(healthWrap);
+    tdState.append(stateWrap);
+
+    // HEALTH — pure observed health status (HEALTHY / UNHEALTHY / —); never spins
+    const tdHealth = el('td');
+    const healthTip = [row.healthEndpoint, row.healthNote].filter(Boolean).join(' — ');
+    if (row.health) {
+      const healthBadge = el('span', `badge ${healthBadgeClass(row.health)}`, row.health);
+      healthBadge.dataset.pill = 'health';
+      if (healthTip) {
+        healthBadge.title = healthTip;
+      }
+      tdHealth.append(healthBadge);
+    } else {
+      const dash = el('span', 'muted mono', '—');
+      if (healthTip) {
+        dash.title = healthTip;
+      }
+      tdHealth.append(dash);
+    }
 
     // BUILD — clickable pill opens Build actions popover (NO_BUILDER stays static)
     const tdBuild = el('td');
@@ -1294,7 +1320,7 @@ function renderServices() {
     const tdRss = el('td', 'mono', formatBytes(row.rssBytes));
     const tdPrivate = el('td', 'mono', formatBytes(row.privateBytes));
 
-    tr.append(tdSelect, tdName, tdRoute, tdOwner, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss, tdPrivate);
+    tr.append(tdSelect, tdName, tdRoute, tdOwner, tdState, tdHealth, tdBuild, tdGit, tdPort, tdPid, tdUptime, tdRss, tdPrivate);
     dom.servicesTbody.append(tr);
   }
   renderBulkActionsBar();
@@ -1893,6 +1919,9 @@ function applyLifecycleOutcomes(data) {
     if (outcome.provenance !== undefined) {
       row.provenance = outcome.provenance;
     }
+    if (outcome.state !== undefined) {
+      row.state = outcome.state;
+    }
     if (outcome.health !== undefined) {
       row.health = outcome.health;
     }
@@ -2181,7 +2210,7 @@ function renderLogsSidebar() {
 
     const left = el('span', 'logs-target-item-left');
     left.append(
-      el('span', `target-dot ${targetDotClass(gw.health)}`),
+      el('span', `target-dot ${targetDotClass(gw.state, gw.health)}`),
       el('span', 'logs-target-item-name', 'gateway'),
     );
     item.append(left);
@@ -2207,7 +2236,7 @@ function renderLogsSidebar() {
 
     const left = el('span', 'logs-target-item-left');
     left.append(
-      el('span', `target-dot ${targetDotClass(row.health)}`),
+      el('span', `target-dot ${targetDotClass(row.state, row.health)}`),
       el('span', 'logs-target-item-name', row.service),
     );
     item.append(left);
@@ -2291,7 +2320,8 @@ function renderInspection(report) {
     ['Desired Route', report.desiredRoute ?? '—'],
     ['Live Gateway Route', report.liveGatewayRoute ?? '—'],
     ['Owner', ownerText ?? '—'],
-    ['Health State', report.health ?? '—'],
+    ['Lifecycle State', report.state ?? '—'],
+    ['Health Status', report.health ?? '—'],
     ['PID', report.pid ?? '—'],
     ['Uptime', formatUptime(report.uptimeSeconds)],
     ['Stale', report.stale ? 'YES' : 'NO'],
@@ -2819,7 +2849,7 @@ function openPillMenu(kind, row, anchorEl) {
   if (kind === 'health') {
     dom.pillActionMenu.append(el('div', 'pill-menu-header mono', `Process · ${row.service}`));
     const starting = isServiceStarting(row.service);
-    const isStopping = row.health === 'STOPPING' || (isCellInFlight(row.service, 'health') && !starting);
+    const isStopping = row.state === 'STOPPING' || (isCellInFlight(row.service, 'health') && !starting);
     addPillMenuItem(starting ? 'Starting…' : 'Start', {
       disabled: starting || isStopping,
       action: 'start',
@@ -3847,8 +3877,7 @@ function isCellBusy(row, kind) {
       return false;
     case 'health':
       return (
-        row.health === 'STARTING' ||
-        row.health === 'STOPPING' ||
+        row.state === 'STOPPING' ||
         state.activeOperations.processes.has(row.service) ||
         isServiceStarting(row.service, row)
       );
@@ -4141,7 +4170,7 @@ async function handleBulkRestart() {
     explicitTargets.length > 0
       ? explicitTargets
       : (state.estate?.services || [])
-          .filter((r) => r.owner === 'MANAGED' && r.health !== 'STOPPED' && r.health !== 'CRASHED')
+          .filter((r) => r.owner === 'MANAGED' && r.state !== 'STOPPED' && r.state !== 'CRASHED')
           .map((r) => r.service);
   const cliPreview =
     explicitTargets.length > 0 ? `procomp restart ${explicitTargets.join(' ')}` : 'procomp restart';

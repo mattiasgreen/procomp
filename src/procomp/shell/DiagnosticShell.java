@@ -92,13 +92,14 @@ public final class DiagnosticShell {
                 row.service(),
                 row.route().name(),
                 row.ownership().name(),
-                row.health().name(),
+                row.lifecycle().name() + row.health().map(h -> "/" + h.name()).orElse(""),
                 row.build().displayState().name(),
                 row.port()
             ));
         }
         Optional<String> gwSummary = report.gateway().report().map(gw ->
-            gw.discovery().ownership().name() + " / " + gw.discovery().health().name()
+            gw.discovery().ownership().name() + " / " + gw.discovery().lifecycle().name()
+                + gw.discovery().health().map(h -> "/" + h.name()).orElse("")
                 + " (port " + gw.gateway().port() + ", sync=" + gw.drift().syncStatus().name() + ")"
         );
         return new DiagnosticAnonymizer.ProjectSnapshot(routing, rows, gwSummary);

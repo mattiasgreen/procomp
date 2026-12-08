@@ -6,14 +6,17 @@ import java.util.Optional;
 
 /**
  * Sealed observed lifecycle state for a local Service or Gateway Process.
- * Makes illegal {@link Ownership} x {@link HealthState} combinations unrepresentable.
+ * Makes illegal {@link Ownership} x {@link ProcessLifecycleState} x {@link HealthStatus}
+ * combinations unrepresentable: {@link HealthStatus} exists only on {@code RUNNING} variants.
  */
 public sealed interface ProcessState
     permits ProcessState.Stopped, ProcessState.Managed, ProcessState.Unmanaged, ProcessState.Conflict {
 
     Ownership ownership();
 
-    HealthState health();
+    ProcessLifecycleState lifecycle();
+
+    Optional<HealthStatus> health();
 
     Optional<String> provenance();
 
@@ -37,8 +40,13 @@ public sealed interface ProcessState
         }
 
         @Override
-        public HealthState health() {
-            return HealthState.STOPPED;
+        public ProcessLifecycleState lifecycle() {
+            return ProcessLifecycleState.STOPPED;
+        }
+
+        @Override
+        public Optional<HealthStatus> health() {
+            return Optional.empty();
         }
 
         @Override
@@ -71,7 +79,7 @@ public sealed interface ProcessState
      * Process owned and tracked by procomp.
      */
     sealed interface Managed extends ProcessState
-        permits Managed.Starting, Managed.Healthy, Managed.Stopping, Managed.Crashed {
+        permits Managed.Running, Managed.Stopping, Managed.Crashed {
 
         long managedPid();
 
@@ -97,48 +105,30 @@ public sealed interface ProcessState
             return Optional.of(managedStartedAt());
         }
 
-        record Starting(
+        record Running(
             long managedPid,
             Instant managedStartedAt,
             boolean stale,
-            ObservedProcess observedProcess
+            ObservedProcess observedProcess,
+            HealthStatus healthStatus
         ) implements Managed {
-            public Starting {
+            public Running {
                 if (managedPid <= 0) {
                     throw new IllegalArgumentException("managedPid must be positive: " + managedPid);
                 }
                 Objects.requireNonNull(managedStartedAt, "managedStartedAt must not be null");
                 Objects.requireNonNull(observedProcess, "observedProcess must not be null");
+                Objects.requireNonNull(healthStatus, "healthStatus must not be null");
             }
 
             @Override
-            public HealthState health() {
-                return HealthState.STARTING;
+            public ProcessLifecycleState lifecycle() {
+                return ProcessLifecycleState.RUNNING;
             }
 
             @Override
-            public Optional<ObservedProcess> process() {
-                return Optional.of(observedProcess);
-            }
-        }
-
-        record Healthy(
-            long managedPid,
-            Instant managedStartedAt,
-            boolean stale,
-            ObservedProcess observedProcess
-        ) implements Managed {
-            public Healthy {
-                if (managedPid <= 0) {
-                    throw new IllegalArgumentException("managedPid must be positive: " + managedPid);
-                }
-                Objects.requireNonNull(managedStartedAt, "managedStartedAt must not be null");
-                Objects.requireNonNull(observedProcess, "observedProcess must not be null");
-            }
-
-            @Override
-            public HealthState health() {
-                return HealthState.HEALTHY;
+            public Optional<HealthStatus> health() {
+                return Optional.of(healthStatus);
             }
 
             @Override
@@ -163,8 +153,13 @@ public sealed interface ProcessState
             }
 
             @Override
-            public HealthState health() {
-                return HealthState.STOPPING;
+            public ProcessLifecycleState lifecycle() {
+                return ProcessLifecycleState.STOPPING;
+            }
+
+            @Override
+            public Optional<HealthStatus> health() {
+                return Optional.empty();
             }
 
             @Override
@@ -190,8 +185,13 @@ public sealed interface ProcessState
             }
 
             @Override
-            public HealthState health() {
-                return HealthState.CRASHED;
+            public ProcessLifecycleState lifecycle() {
+                return ProcessLifecycleState.CRASHED;
+            }
+
+            @Override
+            public Optional<HealthStatus> health() {
+                return Optional.empty();
             }
 
             @Override
@@ -207,85 +207,53 @@ public sealed interface ProcessState
     }
 
     /**
-     * External process recognized as the Service or Gateway (IDE or shell); never killed by procomp.
+     * External live process recognized as the Service or Gateway (IDE or shell); never killed by procomp.
      */
-    sealed interface Unmanaged extends ProcessState
-        permits Unmanaged.Starting, Unmanaged.Healthy {
-
-        String source();
+    record Unmanaged(
+        String source,
+        Optional<Long> pid,
+        Optional<Instant> startedAt,
+        Optional<ObservedProcess> process,
+        HealthStatus healthStatus
+    ) implements ProcessState {
+        public Unmanaged {
+            if (source == null || source.isBlank()) {
+                throw new IllegalArgumentException("source must be non-blank");
+            }
+            Objects.requireNonNull(pid, "pid must not be null");
+            Objects.requireNonNull(startedAt, "startedAt must not be null");
+            Objects.requireNonNull(process, "process must not be null");
+            Objects.requireNonNull(healthStatus, "healthStatus must not be null");
+        }
 
         @Override
-        default Ownership ownership() {
+        public Ownership ownership() {
             return Ownership.UNMANAGED;
         }
 
         @Override
-        default Optional<String> provenance() {
-            return Optional.of(source());
+        public ProcessLifecycleState lifecycle() {
+            return ProcessLifecycleState.RUNNING;
         }
 
         @Override
-        default boolean stale() {
+        public Optional<HealthStatus> health() {
+            return Optional.of(healthStatus);
+        }
+
+        @Override
+        public Optional<String> provenance() {
+            return Optional.of(source);
+        }
+
+        @Override
+        public boolean stale() {
             return false;
-        }
-
-        record Starting(
-            ObservedProcess observedProcess
-        ) implements Unmanaged {
-            public Starting {
-                Objects.requireNonNull(observedProcess, "observedProcess must not be null");
-            }
-
-            @Override
-            public String source() {
-                return "IDE";
-            }
-
-            @Override
-            public HealthState health() {
-                return HealthState.STARTING;
-            }
-
-            @Override
-            public Optional<Long> pid() {
-                return Optional.of(observedProcess.pid());
-            }
-
-            @Override
-            public Optional<Instant> startedAt() {
-                return observedProcess.startTime();
-            }
-
-            @Override
-            public Optional<ObservedProcess> process() {
-                return Optional.of(observedProcess);
-            }
-        }
-
-        record Healthy(
-            String source,
-            Optional<Long> pid,
-            Optional<Instant> startedAt,
-            Optional<ObservedProcess> process
-        ) implements Unmanaged {
-            public Healthy {
-                if (source == null || source.isBlank()) {
-                    throw new IllegalArgumentException("source must be non-blank");
-                }
-                Objects.requireNonNull(pid, "pid must not be null");
-                Objects.requireNonNull(startedAt, "startedAt must not be null");
-                Objects.requireNonNull(process, "process must not be null");
-            }
-
-            @Override
-            public HealthState health() {
-                return HealthState.HEALTHY;
-            }
         }
     }
 
     /**
-     * Unrelated process occupying the target port (non-IDE, unhealthy, not Managed).
+     * Unrelated live process occupying the target port (non-IDE, unhealthy, not Managed).
      */
     record Conflict(
         Optional<Long> pid,
@@ -304,8 +272,13 @@ public sealed interface ProcessState
         }
 
         @Override
-        public HealthState health() {
-            return HealthState.STARTING;
+        public ProcessLifecycleState lifecycle() {
+            return ProcessLifecycleState.RUNNING;
+        }
+
+        @Override
+        public Optional<HealthStatus> health() {
+            return Optional.of(HealthStatus.UNHEALTHY);
         }
 
         @Override

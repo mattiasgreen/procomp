@@ -298,7 +298,7 @@ final class WebUiPlaywrightE2ETest {
 
                 Locator pricingRow = serviceRow("pricing");
                 assertThat(pricingRow).containsText("UNMANAGED");
-                pricingRow.locator("button[data-pill='health']").click();
+                pricingRow.locator("button[data-pill='state']").click();
                 assertThat(page.locator("#pill-action-menu").getByRole(com.microsoft.playwright.options.AriaRole.MENUITEM,
                     new Locator.GetByRoleOptions().setName("Stop"))).isDisabled();
 
@@ -969,7 +969,7 @@ final class WebUiPlaywrightE2ETest {
                     String body = upstream.text();
                     if (call == 1) {
                         // Initial load: all 4 services STOPPED
-                        String allStopped = body.replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"");
+                        String allStopped = body.replace("\"state\":\"RUNNING\",\"health\":\"HEALTHY\"", "\"state\":\"STOPPED\",\"health\":null");
                         route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(allStopped));
                         return;
                     }
@@ -978,9 +978,9 @@ final class WebUiPlaywrightE2ETest {
                         heldPartialPoll.set(route);
                         return;
                     }
-                    // Post-done forced refresh: all 4 services HEALTHY
+                    // Post-done forced refresh: all 4 services RUNNING + HEALTHY
                     finalRefreshServed.set(true);
-                    String allHealthy = body.replace("\"health\":\"STOPPED\"", "\"health\":\"HEALTHY\"");
+                    String allHealthy = body.replace("\"state\":\"STOPPED\",\"health\":null", "\"state\":\"RUNNING\",\"health\":\"HEALTHY\"");
                     route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(allHealthy));
                 });
 
@@ -998,11 +998,11 @@ final class WebUiPlaywrightE2ETest {
                 page.locator("#btn-bulk-confirm-ok").click();
                 assertThat(page.locator("#bulk-confirm-dialog")).isHidden();
 
-                // All 4 targeted services must show spinners while the stream is in flight
-                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("notifications").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("pricing").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                // All 4 targeted services must show spinners on STATE while the stream is in flight
+                assertThat(serviceRow("broker").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='state'] .cell-spinner")).isVisible();
 
                 // Trigger an in-flight refresh (simulating periodic poll mid-bulk-start)
                 page.evaluate("() => document.getElementById('btn-refresh').click()");
@@ -1019,10 +1019,10 @@ final class WebUiPlaywrightE2ETest {
                         + "data: {\"cliCommand\":\"procomp start broker notifications orders pricing\",\"targets\":[\"broker\",\"notifications\",\"orders\",\"pricing\"]}\n\n"
                         + "event: done\n"
                         + "data: {\"cliCommand\":\"procomp start broker notifications orders pricing\",\"data\":{\"outcomes\":["
-                        + "{\"service\":\"broker\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
-                        + "{\"service\":\"notifications\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
-                        + "{\"service\":\"orders\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"},"
-                        + "{\"service\":\"pricing\",\"owner\":\"MANAGED\",\"health\":\"HEALTHY\"}"
+                        + "{\"service\":\"broker\",\"owner\":\"MANAGED\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"notifications\",\"owner\":\"MANAGED\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"orders\",\"owner\":\"MANAGED\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"},"
+                        + "{\"service\":\"pricing\",\"owner\":\"MANAGED\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"}"
                         + "],\"failures\":[]}}\n\n";
                 heldStream.get().fulfill(new Route.FulfillOptions()
                     .setStatus(200)
@@ -1036,24 +1036,28 @@ final class WebUiPlaywrightE2ETest {
                 }
                 assertTrue(finalRefreshServed.get(), "Post-done refresh must be forced even when an older poll is in flight");
 
-                // Now release the stale partial poll (only 2/4 HEALTHY) — it MUST be discarded by statusSeq!
+                // Now release the stale partial poll (only 2/4 RUNNING + HEALTHY) — it MUST be discarded by statusSeq!
                 com.microsoft.playwright.Route staleRoute = heldPartialPoll.get();
                 com.microsoft.playwright.APIResponse staleUpstream = staleRoute.fetch();
                 String partialBody = staleUpstream.text()
-                    .replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"")
-                    .replaceFirst("\"service\":\"broker\"(.*?)\"health\":\"STOPPED\"", "\"service\":\"broker\"$1\"health\":\"HEALTHY\"")
-                    .replaceFirst("\"service\":\"orders\"(.*?)\"health\":\"STOPPED\"", "\"service\":\"orders\"$1\"health\":\"HEALTHY\"");
+                    .replace("\"state\":\"RUNNING\",\"health\":\"HEALTHY\"", "\"state\":\"STOPPED\",\"health\":null")
+                    .replaceFirst("\"service\":\"broker\"(.*?)\"state\":\"STOPPED\",\"health\":null", "\"service\":\"broker\"$1\"state\":\"RUNNING\",\"health\":\"HEALTHY\"")
+                    .replaceFirst("\"service\":\"orders\"(.*?)\"state\":\"STOPPED\",\"health\":null", "\"service\":\"orders\"$1\"state\":\"RUNNING\",\"health\":\"HEALTHY\"");
                 staleRoute.fulfill(new Route.FulfillOptions()
                     .setStatus(200)
                     .setContentType("application/json")
                     .setBody(partialBody));
 
-                // All 4 services must stay HEALTHY with zero spinners (never overwritten by stale 2/4 poll!)
-                assertThat(serviceRow("broker").locator("button[data-pill='health']")).hasText("HEALTHY");
-                assertThat(serviceRow("notifications").locator("button[data-pill='health']")).hasText("HEALTHY");
-                assertThat(serviceRow("orders").locator("button[data-pill='health']")).hasText("HEALTHY");
-                assertThat(serviceRow("pricing").locator("button[data-pill='health']")).hasText("HEALTHY");
-                assertThat(page.locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+                // All 4 services must stay RUNNING + HEALTHY with zero spinners (never overwritten by stale 2/4 poll!)
+                assertThat(serviceRow("broker").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("broker").locator("[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("notifications").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("notifications").locator("[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("orders").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("orders").locator("[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("pricing").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("pricing").locator("[data-pill='health']")).hasText("HEALTHY");
+                assertThat(page.locator("button[data-pill='state'] .cell-spinner")).hasCount(0);
 
                 page.unroute("**/api/services/start/stream");
                 page.unroute("**/api/status**");
@@ -1062,19 +1066,19 @@ final class WebUiPlaywrightE2ETest {
     }
 
     @Test
-    void bulkStartLocalOnlySpinsLocalServicesAndStartingHealthSpins() {
+    void bulkStartLocalOnlySpinsLocalServicesAndUnhealthyRunningDoesNotSpin() {
         try (InMemoryWorld world = new InMemoryWorld()) {
             new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
 
             try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
-                java.util.concurrent.atomic.AtomicBoolean simulateStarting = new java.util.concurrent.atomic.AtomicBoolean(false);
+                java.util.concurrent.atomic.AtomicBoolean simulateUnhealthy = new java.util.concurrent.atomic.AtomicBoolean(false);
                 page.route("**/api/status**", route -> {
                     com.microsoft.playwright.APIResponse upstream = route.fetch();
-                    String body = upstream.text().replace("\"health\":\"HEALTHY\"", "\"health\":\"STOPPED\"");
-                    if (simulateStarting.get()) {
+                    String body = upstream.text().replace("\"state\":\"RUNNING\",\"health\":\"HEALTHY\"", "\"state\":\"STOPPED\",\"health\":null");
+                    if (simulateUnhealthy.get()) {
                         body = body.replaceFirst(
-                            "\"service\":\"orders\"(.*?)\"health\":\"STOPPED\"",
-                            "\"service\":\"orders\"$1\"health\":\"STARTING\""
+                            "\"service\":\"orders\"(.*?)\"state\":\"STOPPED\",\"health\":null",
+                            "\"service\":\"orders\"$1\"state\":\"RUNNING\",\"health\":\"UNHEALTHY\""
                         );
                     }
                     route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
@@ -1087,8 +1091,8 @@ final class WebUiPlaywrightE2ETest {
                 page.navigate(host.baseUrl());
                 assertThat(page.locator("#services-tbody tr")).hasCount(4);
 
-                // In hybrid-routed: broker & orders are LOCAL; notifications & pricing are REMOTE.
-                // Switch to Local Only or click Start All? Default scope is ALL, so enable Local Only to get Start LOCAL.
+                // In hybrid-routed: broker, orders, notifications are LOCAL; pricing is REMOTE.
+                // Enable Local Only to get Start LOCAL.
                 page.locator("#btn-services-local-only").click();
                 assertThat(page.locator("#btn-start-local")).hasText("Start LOCAL");
                 page.locator("#btn-start-local").click();
@@ -1100,22 +1104,23 @@ final class WebUiPlaywrightE2ETest {
                 page.locator("#btn-services-local-only").click();
                 assertThat(page.locator("#services-tbody tr")).hasCount(4);
 
-                // ONLY LOCAL services (broker, orders, notifications) spin; REMOTE service (pricing) does NOT spin!
-                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("notifications").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("pricing").locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+                // ONLY LOCAL services (broker, orders, notifications) spin on STATE; REMOTE service (pricing) does NOT spin!
+                assertThat(serviceRow("broker").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("notifications").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("pricing").locator("button[data-pill='state'] .cell-spinner")).hasCount(0);
 
-                // Complete stream with orders still STARTING -> STARTING badge keeps its spinner!
-                simulateStarting.set(true);
+                // Complete stream with orders RUNNING + UNHEALTHY -> truthful two-column display with ZERO spinner!
+                simulateUnhealthy.set(true);
                 heldStream.get().fulfill(new Route.FulfillOptions()
                     .setStatus(200)
                     .setContentType("text/event-stream; charset=utf-8")
                     .setBody("event: done\ndata: {\"data\":{\"outcomes\":[],\"failures\":[]}}\n\n"));
 
-                assertThat(serviceRow("orders").locator("button[data-pill='health']")).containsText("STARTING");
-                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).hasCount(0);
+                assertThat(serviceRow("orders").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("orders").locator("[data-pill='health']")).hasText("UNHEALTHY");
+                assertThat(serviceRow("orders").locator(".cell-spinner")).hasCount(0);
+                assertThat(serviceRow("broker").locator("button[data-pill='state'] .cell-spinner")).hasCount(0);
 
                 page.unroute("**/api/services/start/stream");
                 page.unroute("**/api/status**");
@@ -1248,12 +1253,17 @@ final class WebUiPlaywrightE2ETest {
                     String body = upstream.text()
                         .replace("\"displayState\":\"NO_BUILDER\"", "\"displayState\":\"SUCCEEDED\"");
                     if (cliTransitional.get()) {
-                        // Simulate ad-hoc CLI commands: broker STARTING, orders STOPPING + Git RUNNING, notifications build RUNNING, pricing idle
+                        // Simulate: broker UNMANAGED IDE RUNNING + UNHEALTHY (e.g. broker down -> 503),
+                        // orders STOPPING + Git RUNNING, notifications build RUNNING, pricing idle
                         body = body
-                            .replaceFirst("\"service\":\"broker\"(.*?)\"health\":\"HEALTHY\"", "\"service\":\"broker\"$1\"health\":\"STARTING\"")
-                            .replaceFirst("\"service\":\"orders\"(.*?)\"health\":\"HEALTHY\"", "\"service\":\"orders\"$1\"health\":\"STOPPING\"")
-                            .replaceFirst("\"service\":\"orders\"(.*?)\"git\":null", "\"service\":\"orders\"$1\"git\":{\"repository\":\"orders-repo\",\"state\":\"CLEAN\",\"compact\":\"main\",\"latestRun\":{\"status\":\"RUNNING\",\"operation\":\"fetch\"}}")
-                            .replaceFirst("\"service\":\"notifications\"(.*?)\"displayState\":\"SUCCEEDED\"", "\"service\":\"notifications\"$1\"displayState\":\"RUNNING\"");
+                            .replaceFirst("\"service\":\"broker\"(.*?)\"owner\":\"MANAGED\",\"provenance\":\"procomp\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"",
+                                "\"service\":\"broker\"$1\"owner\":\"UNMANAGED\",\"provenance\":\"IDE\",\"state\":\"RUNNING\",\"health\":\"UNHEALTHY\"")
+                            .replaceFirst("\"service\":\"orders\"(.*?)\"state\":\"RUNNING\",\"health\":\"HEALTHY\"",
+                                "\"service\":\"orders\"$1\"state\":\"STOPPING\",\"health\":null")
+                            .replaceFirst("\"service\":\"orders\"(.*?)\"git\":null",
+                                "\"service\":\"orders\"$1\"git\":{\"repository\":\"orders-repo\",\"state\":\"CLEAN\",\"compact\":\"main\",\"latestRun\":{\"status\":\"RUNNING\",\"operation\":\"fetch\"}}")
+                            .replaceFirst("\"service\":\"notifications\"(.*?)\"displayState\":\"SUCCEEDED\"",
+                                "\"service\":\"notifications\"$1\"displayState\":\"RUNNING\"");
                     } else {
                         body = body.replaceFirst(
                             "\"service\":\"orders\"(.*?)\"git\":null",
@@ -1266,11 +1276,17 @@ final class WebUiPlaywrightE2ETest {
                 page.navigate(host.baseUrl());
                 assertThat(page.locator("#services-tbody tr")).hasCount(4);
 
-                // Zero UI actions were clicked — spinners are purely derived from server-discovered transitional states
-                assertThat(serviceRow("broker").locator("button[data-pill='health']")).containsText("STARTING");
-                assertThat(serviceRow("broker").locator("button[data-pill='health'] .cell-spinner")).isVisible();
-                assertThat(serviceRow("orders").locator("button[data-pill='health']")).containsText("STOPPING");
-                assertThat(serviceRow("orders").locator("button[data-pill='health'] .cell-spinner")).isVisible();
+                // IDE-managed RUNNING + UNHEALTHY renders RUNNING + UNHEALTHY with ZERO spinner
+                assertThat(serviceRow("broker")).containsText("UNMANAGED");
+                assertThat(serviceRow("broker")).containsText("IDE");
+                assertThat(serviceRow("broker").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("broker").locator("[data-pill='health']")).hasText("UNHEALTHY");
+                assertThat(serviceRow("broker").locator(".cell-spinner")).hasCount(0);
+
+                // True transitional states spin without any UI click
+                assertThat(serviceRow("orders").locator("button[data-pill='state']")).containsText("STOPPING");
+                assertThat(serviceRow("orders").locator("button[data-pill='state'] .cell-spinner")).isVisible();
+                assertThat(serviceRow("orders").locator("[data-pill='health']")).hasCount(0);
                 assertThat(serviceRow("orders").locator("button[data-pill='git'] .cell-spinner")).isVisible();
                 assertThat(serviceRow("notifications").locator("button[data-pill='build']")).containsText("RUNNING");
                 assertThat(serviceRow("notifications").locator("button[data-pill='build'] .cell-spinner")).isVisible();
@@ -1279,10 +1295,40 @@ final class WebUiPlaywrightE2ETest {
                 // Once CLI operations settle, a refresh clears all spinners automatically
                 cliTransitional.set(false);
                 page.locator("#btn-refresh").click();
-                assertThat(serviceRow("broker").locator("button[data-pill='health']")).hasText("HEALTHY");
-                assertThat(serviceRow("orders").locator("button[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("broker").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("broker").locator("[data-pill='health']")).hasText("HEALTHY");
+                assertThat(serviceRow("orders").locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(serviceRow("orders").locator("[data-pill='health']")).hasText("HEALTHY");
                 assertThat(serviceRow("notifications").locator("button[data-pill='build']")).hasText("SUCCEEDED");
                 assertThat(page.locator(".cell-spinner")).hasCount(0);
+
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
+    @Test
+    void unmanagedIdeRunningUnhealthyShowsRunningAndUnhealthyWithZeroSpinner() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text().replaceFirst(
+                        "\"service\":\"orders\"(.*?)\"owner\":\"MANAGED\",\"provenance\":\"procomp\",\"state\":\"RUNNING\",\"health\":\"HEALTHY\"",
+                        "\"service\":\"orders\"$1\"owner\":\"UNMANAGED\",\"provenance\":\"IDE\",\"state\":\"RUNNING\",\"health\":\"UNHEALTHY\""
+                    );
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
+                });
+
+                page.navigate(host.baseUrl());
+                Locator ordersRow = serviceRow("orders");
+                assertThat(ordersRow).containsText("UNMANAGED");
+                assertThat(ordersRow).containsText("IDE");
+                assertThat(ordersRow.locator("button[data-pill='state']")).hasText("RUNNING");
+                assertThat(ordersRow.locator("[data-pill='health']")).hasText("UNHEALTHY");
+                assertThat(ordersRow.locator(".cell-spinner")).hasCount(0);
 
                 page.unroute("**/api/status**");
             }
@@ -1384,7 +1430,7 @@ final class WebUiPlaywrightE2ETest {
     }
 
     private void clickHealthMenuAction(Locator row, String actionName) {
-        row.locator("button[data-pill='health']").click();
+        row.locator("button[data-pill='state']").click();
         page.locator("#pill-action-menu")
             .getByRole(
                 com.microsoft.playwright.options.AriaRole.MENUITEM,

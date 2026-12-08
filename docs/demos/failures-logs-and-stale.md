@@ -10,26 +10,26 @@ $ procomp profile use orders-local
 Applied profile 'orders-local' (3 LOCAL, 1 REMOTE)
 
 $ procomp gateway start
-Gateway: spawned MANAGED (procomp) [PID 10000, HEALTHY] -> http://127.0.0.1:18080
+Gateway: spawned MANAGED (procomp) [PID 10000, RUNNING/HEALTHY] -> http://127.0.0.1:18080
 
 $ procomp gateway reconcile
 Gateway: reconciled 4 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC)
 
 $ procomp start
 Scope: LOCAL slice (matches profile 'orders-local', 3 services)
-broker: spawned MANAGED (procomp) [PID 10001, HEALTHY]
-orders: spawned MANAGED (procomp) [PID 10002, HEALTHY]
-notifications: spawned MANAGED (procomp) [PID 10003, HEALTHY]
+broker: spawned MANAGED (procomp) [PID 10001, RUNNING/HEALTHY]
+orders: spawned MANAGED (procomp) [PID 10002, RUNNING/HEALTHY]
+notifications: spawned MANAGED (procomp) [PID 10003, RUNNING/HEALTHY]
 Summary: 3 started, 0 reused.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  -        no
-orders         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  -        no
-pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
-notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE        ROUTE   OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  -        no
+orders         LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  -        no
+pricing        REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 480 MB RSS (3 services + Gateway)
 ```
 
@@ -38,12 +38,12 @@ Memory: 480 MB RSS (3 services + Gateway)
 ```console
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  -        no
-orders         LOCAL   MANAGED  CRASHED  NO_BUILDER  NO_REPO  18101  10002  -       -       -        no
-pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
-notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE        ROUTE   OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  -        no
+orders         LOCAL   MANAGED  CRASHED  -        NO_BUILDER  NO_REPO  18101  10002  -       -       -        no
+pricing        REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 352 MB RSS (2 services + Gateway)
 ```
 
@@ -52,7 +52,7 @@ Memory: 352 MB RSS (2 services + Gateway)
 ```console
 $ procomp start orders
 Scope: Explicit selection (1 service)
-orders: spawned MANAGED (procomp) [PID 10004, HEALTHY]
+orders: spawned MANAGED (procomp) [PID 10004, RUNNING/HEALTHY]
 Summary: 1 started, 0 reused.
 
 $ procomp inspect orders
@@ -61,6 +61,7 @@ Port:            18101
 Desired Route:   LOCAL
 Live Route:      LOCAL
 Owner:           MANAGED (procomp)
+State:           RUNNING
 Health:          HEALTHY
 PID:             10004
 Uptime:          6s

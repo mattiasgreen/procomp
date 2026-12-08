@@ -86,9 +86,13 @@ _Avoid_: External, IDE-UP, foreign
 An unrelated Process occupying a Service's local port that is neither Managed nor recognized as Unmanaged.
 _Avoid_: Port-conflict, collision
 
-**Health State**:
-The observed runtime condition of a Service's local Process: `STOPPED` (no Process), `STARTING` (Process alive, health check not yet passing), `HEALTHY` (Process alive and passing health check, or no health check defined), `STOPPING` (a Managed Process whose graceful/forced termination has been initiated), or `CRASHED` (a Managed Process exited unexpectedly).
+**Lifecycle State**:
+The observed OS lifecycle of a Service's or Gateway's local Process: `STOPPED` (no Process), `RUNNING` (live OS Process), `STOPPING` (a Managed Process whose graceful/forced termination has been initiated), or `CRASHED` (a Managed Process exited unexpectedly).
 _Avoid_: StatusText, service state
+
+**Health Status**:
+The observed health-check result for a `RUNNING` Process: `HEALTHY` (passing its configured health check, or no health check defined) or `UNHEALTHY` (alive, but its health check is currently failing). Absent (`—`) whenever the Process is not `RUNNING`.
+_Avoid_: Starting state, readiness guess
 
 **Stale**:
 A condition where a Managed Process was started before the Service's latest Artifact was built.
@@ -97,7 +101,7 @@ _Avoid_: Outdated, dirty
 ### Observation Actions
 
 **Discovery**:
-The read-only, zero-network action of determining what is currently running for a Service or Gateway (ownership `Managed`, `Unmanaged`, `Conflict`, or `None`, and Health State) as well as the local Git state of its Repository.
+The read-only, zero-network action of determining what is currently running for a Service or Gateway (ownership `Managed`, `Unmanaged`, `Conflict`, or `None`, Lifecycle State, and Health Status) as well as the local Git state of its Repository.
 _Avoid_: Probing, polling
 
 **Inspection**:

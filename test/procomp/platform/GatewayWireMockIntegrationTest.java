@@ -8,8 +8,9 @@ import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
 import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.RouteDrift;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.Ownership;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.project.Project;
 import procomp.core.routing.Route;
 import procomp.fakes.RecordingObserver;
@@ -60,7 +61,8 @@ public final class GatewayWireMockIntegrationTest {
             );
             Assert.assertEquals(GatewayShell.GatewayStartDisposition.REUSED_UNMANAGED, startRes.disposition(), "reused unmanaged");
             Assert.assertEquals(Ownership.UNMANAGED, startRes.discovery().ownership(), "ownership UNMANAGED");
-            Assert.assertEquals(HealthState.HEALTHY, startRes.discovery().health(), "health HEALTHY");
+            Assert.assertEquals(ProcessLifecycleState.RUNNING, startRes.discovery().lifecycle(), "lifecycle RUNNING");
+            Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), startRes.discovery().health(), "health HEALTHY");
 
             // 2. status detects UNSET + stale managed mapping -> DRIFTED
             Assert.assertOk(routingShell.updateRoutes(project, List.of("orders"), Route.LOCAL), "route orders LOCAL");

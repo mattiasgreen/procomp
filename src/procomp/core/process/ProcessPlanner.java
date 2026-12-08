@@ -40,11 +40,13 @@ public final class ProcessPlanner {
         return switch (discovery.state()) {
             case ProcessState.Stopped _ -> StartAction.SPAWN;
             case ProcessState.Managed.Crashed _ -> StartAction.SPAWN;
-            case ProcessState.Managed.Healthy _ -> StartAction.REUSE_HEALTHY;
-            case ProcessState.Managed.Starting _ -> StartAction.REUSE_WAIT;
+            case ProcessState.Managed.Running r -> r.healthStatus() == HealthStatus.HEALTHY
+                ? StartAction.REUSE_HEALTHY
+                : StartAction.REUSE_WAIT;
             case ProcessState.Managed.Stopping _ -> StartAction.FAIL_STOPPING;
-            case ProcessState.Unmanaged.Healthy _ -> StartAction.REUSE_HEALTHY;
-            case ProcessState.Unmanaged.Starting _ -> StartAction.REUSE_WAIT;
+            case ProcessState.Unmanaged u -> u.healthStatus() == HealthStatus.HEALTHY
+                ? StartAction.REUSE_HEALTHY
+                : StartAction.REUSE_WAIT;
             case ProcessState.Conflict _ -> StartAction.FAIL_CONFLICT;
         };
     }
@@ -66,7 +68,7 @@ public final class ProcessPlanner {
         return switch (discovery.state()) {
             case ProcessState.Stopped _ -> RestartAction.SPAWN;
             case ProcessState.Managed.Crashed _ -> RestartAction.CLEAN_AND_SPAWN;
-            case ProcessState.Managed.Starting _, ProcessState.Managed.Healthy _ -> RestartAction.STOP_AND_SPAWN;
+            case ProcessState.Managed.Running _ -> RestartAction.STOP_AND_SPAWN;
             case ProcessState.Managed.Stopping _ -> RestartAction.FAIL_STOPPING;
             case ProcessState.Unmanaged _ -> RestartAction.SPARE_UNMANAGED;
             case ProcessState.Conflict _ -> RestartAction.FAIL_CONFLICT;
@@ -79,8 +81,7 @@ public final class ProcessPlanner {
      */
     public static boolean isBareRestartTarget(ProcessState state) {
         Objects.requireNonNull(state, "state must not be null");
-        return state instanceof ProcessState.Managed.Starting
-            || state instanceof ProcessState.Managed.Healthy
+        return state instanceof ProcessState.Managed.Running
             || state instanceof ProcessState.Managed.Stopping;
     }
 }

@@ -16,7 +16,8 @@ public record InspectionReport(
     Optional<String> liveGatewayRoute,
     Ownership ownership,
     Optional<String> provenance,
-    HealthState health,
+    ProcessLifecycleState lifecycle,
+    Optional<HealthStatus> health,
     Optional<Long> pid,
     Optional<Duration> uptime,
     Optional<String> commandLine,
@@ -38,7 +39,8 @@ public record InspectionReport(
         Optional<String> liveGatewayRoute,
         Ownership ownership,
         Optional<String> provenance,
-        HealthState health,
+        ProcessLifecycleState lifecycle,
+        Optional<HealthStatus> health,
         Optional<Long> pid,
         Optional<Duration> uptime,
         Optional<String> commandLine,
@@ -52,7 +54,7 @@ public record InspectionReport(
         boolean stale
     ) {
         this(
-            service, port, desiredRoute, liveGatewayRoute, ownership, provenance, health, pid, uptime,
+            service, port, desiredRoute, liveGatewayRoute, ownership, provenance, lifecycle, health, pid, uptime,
             commandLine, arguments, parentChain, rssBytes, Optional.empty(), healthEndpoint, healthResponse,
             outLogPath, errLogPath, stale, List.of()
         );
@@ -65,7 +67,8 @@ public record InspectionReport(
         Optional<String> liveGatewayRoute,
         Ownership ownership,
         Optional<String> provenance,
-        HealthState health,
+        ProcessLifecycleState lifecycle,
+        Optional<HealthStatus> health,
         Optional<Long> pid,
         Optional<Duration> uptime,
         Optional<String> commandLine,
@@ -80,7 +83,7 @@ public record InspectionReport(
         List<DiagnosticCommand> diagnosticCommands
     ) {
         this(
-            service, port, desiredRoute, liveGatewayRoute, ownership, provenance, health, pid, uptime,
+            service, port, desiredRoute, liveGatewayRoute, ownership, provenance, lifecycle, health, pid, uptime,
             commandLine, arguments, parentChain, rssBytes, Optional.empty(), healthEndpoint, healthResponse,
             outLogPath, errLogPath, stale, diagnosticCommands
         );
@@ -95,7 +98,13 @@ public record InspectionReport(
         Objects.requireNonNull(liveGatewayRoute, "liveGatewayRoute must not be null");
         Objects.requireNonNull(ownership, "ownership must not be null");
         Objects.requireNonNull(provenance, "provenance must not be null");
+        Objects.requireNonNull(lifecycle, "lifecycle must not be null");
         Objects.requireNonNull(health, "health must not be null");
+        if ((lifecycle == ProcessLifecycleState.RUNNING) != health.isPresent()) {
+            throw new IllegalArgumentException(
+                "health must be present iff lifecycle is RUNNING (got lifecycle=" + lifecycle + ", health=" + health + ")"
+            );
+        }
         Objects.requireNonNull(pid, "pid must not be null");
         Objects.requireNonNull(uptime, "uptime must not be null");
         Objects.requireNonNull(commandLine, "commandLine must not be null");

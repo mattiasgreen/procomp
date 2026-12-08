@@ -66,7 +66,8 @@ public final class InspectionAndPlannerTest {
         Assert.assertEquals(Optional.empty(), report.liveGatewayRoute(), "liveGatewayRoute");
         Assert.assertEquals(Ownership.MANAGED, report.ownership(), "ownership");
         Assert.assertEquals(Optional.of("procomp"), report.provenance(), "provenance");
-        Assert.assertEquals(HealthState.HEALTHY, report.health(), "health");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, report.lifecycle(), "lifecycle");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), report.health(), "health");
         Assert.assertEquals(Optional.of(4201L), report.pid(), "pid");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(5)), report.uptime(), "uptime");
         Assert.assertEquals(Optional.of("java -Xmx512m -jar orders.jar"), report.commandLine(), "commandLine");

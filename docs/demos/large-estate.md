@@ -10,7 +10,7 @@ $ procomp profile use checkout-slice
 Applied profile 'checkout-slice' (8 LOCAL, 17 REMOTE)
 
 $ procomp gateway start
-Gateway: spawned MANAGED (procomp) [PID 10000, HEALTHY] -> http://127.0.0.1:18080
+Gateway: spawned MANAGED (procomp) [PID 10000, RUNNING/HEALTHY] -> http://127.0.0.1:18080
 
 $ procomp gateway reconcile
 Gateway: reconciled 25 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC)
@@ -19,6 +19,7 @@ $ procomp gateway status
 Gateway:         wiremock (http://127.0.0.1:18080)
 Port:            18080
 Owner:           MANAGED (procomp)
+State:           RUNNING
 Health:          HEALTHY
 PID:             10000
 Uptime:          5s
@@ -30,45 +31,45 @@ Sync Status:     IN_SYNC
 ```console
 $ procomp start
 Scope: LOCAL slice (matches profile 'checkout-slice', 8 services)
-svc-01: spawned MANAGED (procomp) [PID 10001, HEALTHY]
-svc-02: spawned MANAGED (procomp) [PID 10002, HEALTHY]
-svc-03: spawned MANAGED (procomp) [PID 10003, HEALTHY]
-svc-04: spawned MANAGED (procomp) [PID 10004, HEALTHY]
-svc-05: spawned MANAGED (procomp) [PID 10005, HEALTHY]
-svc-06: spawned MANAGED (procomp) [PID 10006, HEALTHY]
-svc-07: spawned MANAGED (procomp) [PID 10007, HEALTHY]
-svc-08: spawned MANAGED (procomp) [PID 10008, HEALTHY]
+svc-01: spawned MANAGED (procomp) [PID 10001, RUNNING/HEALTHY]
+svc-02: spawned MANAGED (procomp) [PID 10002, RUNNING/HEALTHY]
+svc-03: spawned MANAGED (procomp) [PID 10003, RUNNING/HEALTHY]
+svc-04: spawned MANAGED (procomp) [PID 10004, RUNNING/HEALTHY]
+svc-05: spawned MANAGED (procomp) [PID 10005, RUNNING/HEALTHY]
+svc-06: spawned MANAGED (procomp) [PID 10006, RUNNING/HEALTHY]
+svc-07: spawned MANAGED (procomp) [PID 10007, RUNNING/HEALTHY]
+svc-08: spawned MANAGED (procomp) [PID 10008, RUNNING/HEALTHY]
 Summary: 8 started, 0 reused.
 
 $ procomp status
 Project: large-estate
-SERVICE  ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-svc-01   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18201  10001  5s      128 MB  -        no
-svc-02   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18202  10002  5s      128 MB  -        no
-svc-03   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18203  10003  5s      128 MB  -        no
-svc-04   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18204  10004  5s      128 MB  -        no
-svc-05   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18205  10005  5s      128 MB  -        no
-svc-06   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18206  10006  5s      128 MB  -        no
-svc-07   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18207  10007  5s      128 MB  -        no
-svc-08   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18208  10008  5s      128 MB  -        no
-svc-09   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18209  -      -       -       -        no
-svc-10   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18210  -      -       -       -        no
-svc-11   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18211  -      -       -       -        no
-svc-12   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18212  -      -       -       -        no
-svc-13   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18213  -      -       -       -        no
-svc-14   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18214  -      -       -       -        no
-svc-15   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18215  -      -       -       -        no
-svc-16   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18216  -      -       -       -        no
-svc-17   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18217  -      -       -       -        no
-svc-18   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18218  -      -       -       -        no
-svc-19   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18219  -      -       -       -        no
-svc-20   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18220  -      -       -       -        no
-svc-21   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18221  -      -       -       -        no
-svc-22   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18222  -      -       -       -        no
-svc-23   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18223  -      -       -       -        no
-svc-24   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18224  -      -       -       -        no
-svc-25   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18225  -      -       -       -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE  ROUTE   OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+svc-01   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18201  10001  5s      128 MB  -        no
+svc-02   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18202  10002  5s      128 MB  -        no
+svc-03   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18203  10003  5s      128 MB  -        no
+svc-04   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18204  10004  5s      128 MB  -        no
+svc-05   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18205  10005  5s      128 MB  -        no
+svc-06   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18206  10006  5s      128 MB  -        no
+svc-07   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18207  10007  5s      128 MB  -        no
+svc-08   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18208  10008  5s      128 MB  -        no
+svc-09   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18209  -      -       -       -        no
+svc-10   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18210  -      -       -       -        no
+svc-11   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18211  -      -       -       -        no
+svc-12   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18212  -      -       -       -        no
+svc-13   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18213  -      -       -       -        no
+svc-14   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18214  -      -       -       -        no
+svc-15   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18215  -      -       -       -        no
+svc-16   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18216  -      -       -       -        no
+svc-17   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18217  -      -       -       -        no
+svc-18   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18218  -      -       -       -        no
+svc-19   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18219  -      -       -       -        no
+svc-20   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18220  -      -       -       -        no
+svc-21   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18221  -      -       -       -        no
+svc-22   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18222  -      -       -       -        no
+svc-23   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18223  -      -       -       -        no
+svc-24   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18224  -      -       -       -        no
+svc-25   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18225  -      -       -       -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 1.1 GB RSS (8 services + Gateway)
 ```
 
@@ -80,32 +81,32 @@ Updated route: svc-09 -> LOCAL
 
 $ procomp status
 Project: large-estate
-SERVICE  ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-svc-01   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18201  10001  10s     128 MB  -        no
-svc-02   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18202  10002  10s     128 MB  -        no
-svc-03   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18203  10003  10s     128 MB  -        no
-svc-04   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18204  10004  10s     128 MB  -        no
-svc-05   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18205  10005  10s     128 MB  -        no
-svc-06   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18206  10006  10s     128 MB  -        no
-svc-07   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18207  10007  10s     128 MB  -        no
-svc-08   LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18208  10008  10s     128 MB  -        no
-svc-09   LOCAL   NONE     STOPPED  NO_BUILDER  NO_REPO  18209  -      -       -       -        no
-svc-10   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18210  -      -       -       -        no
-svc-11   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18211  -      -       -       -        no
-svc-12   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18212  -      -       -       -        no
-svc-13   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18213  -      -       -       -        no
-svc-14   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18214  -      -       -       -        no
-svc-15   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18215  -      -       -       -        no
-svc-16   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18216  -      -       -       -        no
-svc-17   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18217  -      -       -       -        no
-svc-18   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18218  -      -       -       -        no
-svc-19   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18219  -      -       -       -        no
-svc-20   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18220  -      -       -       -        no
-svc-21   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18221  -      -       -       -        no
-svc-22   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18222  -      -       -       -        no
-svc-23   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18223  -      -       -       -        no
-svc-24   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18224  -      -       -       -        no
-svc-25   REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18225  -      -       -       -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, DRIFTED (1)
+SERVICE  ROUTE   OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+svc-01   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18201  10001  10s     128 MB  -        no
+svc-02   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18202  10002  10s     128 MB  -        no
+svc-03   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18203  10003  10s     128 MB  -        no
+svc-04   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18204  10004  10s     128 MB  -        no
+svc-05   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18205  10005  10s     128 MB  -        no
+svc-06   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18206  10006  10s     128 MB  -        no
+svc-07   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18207  10007  10s     128 MB  -        no
+svc-08   LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18208  10008  10s     128 MB  -        no
+svc-09   LOCAL   NONE     STOPPED  -        NO_BUILDER  NO_REPO  18209  -      -       -       -        no
+svc-10   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18210  -      -       -       -        no
+svc-11   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18211  -      -       -       -        no
+svc-12   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18212  -      -       -       -        no
+svc-13   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18213  -      -       -       -        no
+svc-14   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18214  -      -       -       -        no
+svc-15   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18215  -      -       -       -        no
+svc-16   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18216  -      -       -       -        no
+svc-17   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18217  -      -       -       -        no
+svc-18   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18218  -      -       -       -        no
+svc-19   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18219  -      -       -       -        no
+svc-20   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18220  -      -       -       -        no
+svc-21   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18221  -      -       -       -        no
+svc-22   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18222  -      -       -       -        no
+svc-23   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18223  -      -       -       -        no
+svc-24   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18224  -      -       -       -        no
+svc-25   REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18225  -      -       -       -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, DRIFTED (1)
 Memory: 1.1 GB RSS (8 services + Gateway)
 ```

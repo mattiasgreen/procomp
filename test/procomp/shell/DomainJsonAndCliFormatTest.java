@@ -8,11 +8,12 @@ import procomp.core.gateway.GatewaySyncStatus;
 import procomp.core.gateway.RouteDrift;
 import procomp.core.gateway.StaleManagedMapping;
 import procomp.core.process.DiscoveryResult;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
 import procomp.core.process.ParentProcess;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.process.ProcessState;
 import procomp.core.project.GatewayDefinition;
 import procomp.core.project.ProfileDefinition;
@@ -57,7 +58,7 @@ public final class DomainJsonAndCliFormatTest {
         );
         DiscoveryResult gwDiscovery = new DiscoveryResult(
             "gateway",
-            new ProcessState.Managed.Healthy(8080L, Instant.parse("2026-11-20T11:57:55Z"), false, gwProc),
+            new ProcessState.Managed.Running(8080L, Instant.parse("2026-11-20T11:57:55Z"), false, gwProc, HealthStatus.HEALTHY),
             Optional.of("http://127.0.0.1:8080/__admin/health"),
             "HTTP 200"
         );
@@ -76,7 +77,8 @@ public final class DomainJsonAndCliFormatTest {
             Route.LOCAL,
             Ownership.UNMANAGED,
             Optional.of("IDE"),
-            HealthState.HEALTHY,
+            ProcessLifecycleState.RUNNING,
+            Optional.of(HealthStatus.HEALTHY),
             Optional.of(9001),
             Optional.of(4200L),
             Optional.of(Instant.parse("2026-11-20T11:45:00Z")),
@@ -97,6 +99,7 @@ public final class DomainJsonAndCliFormatTest {
         Assert.assertEquals("http://127.0.0.1:8080", str(gwObj, "adminUrl"), "gateway adminUrl");
         Assert.assertEquals("MANAGED", str(gwObj, "owner"), "gateway owner");
         Assert.assertEquals("procomp", str(gwObj, "provenance"), "gateway provenance procomp");
+        Assert.assertEquals("RUNNING", str(gwObj, "state"), "gateway state");
         Assert.assertEquals("HEALTHY", str(gwObj, "health"), "gateway health");
         Assert.assertEquals(8080L, num(gwObj, "pid"), "gateway pid");
         Assert.assertEquals(125L, num(gwObj, "uptimeSeconds"), "gateway uptimeSeconds");
@@ -111,6 +114,7 @@ public final class DomainJsonAndCliFormatTest {
         Assert.assertEquals("LOCAL", str(svcObj, "route"), "service route");
         Assert.assertEquals("UNMANAGED", str(svcObj, "owner"), "service owner");
         Assert.assertEquals("IDE", str(svcObj, "provenance"), "service provenance");
+        Assert.assertEquals("RUNNING", str(svcObj, "state"), "service state");
         Assert.assertEquals("HEALTHY", str(svcObj, "health"), "service health");
         Assert.assertEquals(9001L, num(svcObj, "port"), "service port");
         Assert.assertEquals(4200L, num(svcObj, "pid"), "service pid");
@@ -153,7 +157,8 @@ public final class DomainJsonAndCliFormatTest {
             Optional.of("LOCAL"),
             Ownership.MANAGED,
             Optional.empty(),
-            HealthState.HEALTHY,
+            ProcessLifecycleState.RUNNING,
+            Optional.of(HealthStatus.HEALTHY),
             Optional.of(5001L),
             Optional.of(Duration.ofSeconds(60)),
             Optional.of("java -jar orders.jar"),
@@ -173,6 +178,8 @@ public final class DomainJsonAndCliFormatTest {
         Assert.assertEquals("LOCAL", str(inspObj, "desiredRoute"), "inspect desiredRoute");
         Assert.assertEquals("LOCAL", str(inspObj, "liveGatewayRoute"), "inspect liveGatewayRoute");
         Assert.assertEquals("MANAGED", str(inspObj, "owner"), "inspect owner");
+        Assert.assertEquals("RUNNING", str(inspObj, "state"), "inspect state");
+        Assert.assertEquals("HEALTHY", str(inspObj, "health"), "inspect health");
         Assert.assertEquals(1048576L, num(inspObj, "rssBytes"), "inspect rssBytes");
         Assert.assertEquals(2, arr(inspObj, "arguments").size(), "inspect arguments");
         Assert.assertEquals(1, arr(inspObj, "parentChain").size(), "inspect parentChain");
@@ -190,7 +197,8 @@ public final class DomainJsonAndCliFormatTest {
         JsonValue.JsonObject gwStatusObj = DomainJson.gatewayStatus(gwReport);
         Assert.assertEquals("acme", str(gwStatusObj, "project"), "gw status project");
         Assert.assertEquals("OFFLINE", str(gwStatusObj, "syncStatus"), "gw status syncStatus");
-        Assert.assertEquals("STOPPED", str(gwStatusObj, "health"), "gw status health");
+        Assert.assertEquals("STOPPED", str(gwStatusObj, "state"), "gw status state");
+        Assert.assertTrue(gwStatusObj.get("health").orElseThrow() instanceof JsonValue.JsonNull, "gw status health null when STOPPED");
     }
 
     public static void testDomainJsonSerializesMutationsErrorsAndProgressEvents() {
@@ -200,7 +208,7 @@ public final class DomainJsonAndCliFormatTest {
         );
         DiscoveryResult disc = new DiscoveryResult(
             "orders",
-            new ProcessState.Managed.Healthy(3001L, Instant.parse("2026-11-20T12:00:00Z"), false, ordersProc),
+            new ProcessState.Managed.Running(3001L, Instant.parse("2026-11-20T12:00:00Z"), false, ordersProc, HealthStatus.HEALTHY),
             Optional.of("http://127.0.0.1:9001/health"),
             "HTTP 200"
         );
