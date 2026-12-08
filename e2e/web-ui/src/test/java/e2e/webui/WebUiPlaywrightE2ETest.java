@@ -1290,6 +1290,60 @@ final class WebUiPlaywrightE2ETest {
     }
 
     @Test
+    void refreshGitUpdatesAlreadyHydratedStalePillToHealthyAndSurvivesStatusPoll() {
+        try (InMemoryWorld world = new InMemoryWorld()) {
+            new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
+
+            try (ScenarioWebUiHost host = ScenarioWebUiHost.start(world, webDir)) {
+                java.util.concurrent.atomic.AtomicBoolean gitStale = new java.util.concurrent.atomic.AtomicBoolean(true);
+
+                page.route("**/api/status**", route -> {
+                    com.microsoft.playwright.APIResponse upstream = route.fetch();
+                    String body = upstream.text().replaceFirst(
+                        "\"service\":\"orders\"(.*?)\"repository\":null",
+                        "\"service\":\"orders\"$1\"repository\":\"orders-repo\""
+                    );
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
+                });
+
+                page.route("**/api/git/status**", route -> {
+                    String repoJson = gitStale.get()
+                        ? "{\"repository\":\"orders-repo\",\"state\":\"CLONED\",\"branch\":\"main\",\"dirty\":false,\"ahead\":0,\"behind\":0,\"fetchAgeWarning\":true,\"compact\":\"main (2d!)\"}"
+                        : "{\"repository\":\"orders-repo\",\"state\":\"CLONED\",\"branch\":\"main\",\"dirty\":false,\"ahead\":0,\"behind\":0,\"fetchAgeWarning\":false,\"compact\":\"main\"}";
+                    String body = "{\"data\":{\"repositories\":[" + repoJson + "]},\"cliCommand\":\"procomp git status\"}";
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("application/json").setBody(body));
+                });
+
+                page.navigate(host.baseUrl());
+                assertThat(page.locator("#services-tbody tr")).hasCount(4);
+                assertThat(page.locator("#btn-refresh-git")).isVisible();
+
+                Locator ordersGitPill = serviceRow("orders").locator("button[data-pill='git']");
+                assertThat(ordersGitPill).hasText("main (2d!)");
+                assertThat(ordersGitPill).hasClass(Pattern.compile(".*\\bbadge-stale\\b.*"));
+
+                // Backend Git state becomes fresh/clean; clicking Refresh Git must overwrite the hydrated row.git
+                gitStale.set(false);
+                page.locator("#btn-refresh-git").click();
+
+                assertThat(ordersGitPill).hasText("main");
+                assertThat(ordersGitPill).hasClass(Pattern.compile(".*\\bbadge-healthy\\b.*"));
+                assertThat(ordersGitPill).not().hasClass(Pattern.compile(".*\\bbadge-stale\\b.*"));
+                assertThat(page.locator("#cli-command-echo")).hasText("procomp git status");
+
+                // Subsequent /api/status (includeGit=false) poll must project fresh gitByRepository state and keep pill green
+                page.locator("#btn-refresh").click();
+                assertThat(page.locator("#cli-command-echo")).hasText("procomp status");
+                assertThat(ordersGitPill).hasText("main");
+                assertThat(ordersGitPill).hasClass(Pattern.compile(".*\\bbadge-healthy\\b.*"));
+
+                page.unroute("**/api/git/status**");
+                page.unroute("**/api/status**");
+            }
+        }
+    }
+
+    @Test
     void accessibilityAuditHasZeroSeriousOrCriticalViolations() {
         try (InMemoryWorld world = new InMemoryWorld()) {
             new ScenarioRunner().jumpToStep(ScenarioCatalog.hybridRouting(), world, "hybrid-running");
