@@ -1435,14 +1435,12 @@ function renderProgressStrip() {
 
 /* ---------- Polling & Discovery ---------- */
 
-function hydrateEstateGit(estate) {
+function applyGitStateToEstate(estate) {
   if (!estate || !Array.isArray(estate.services)) {
     return;
   }
   for (const row of estate.services) {
-    if (row.git && row.git.repository) {
-      state.gitByRepository.set(row.git.repository, row.git);
-    } else if (row.repository && state.gitByRepository.has(row.repository)) {
+    if (row.repository && state.gitByRepository.has(row.repository)) {
       row.git = state.gitByRepository.get(row.repository);
     }
   }
@@ -1493,7 +1491,7 @@ async function refreshGitStatus({ explicit = false, force = false } = {}) {
       setCliCommand(payload.cliCommand, { explicit: true });
     }
     if (state.estate) {
-      hydrateEstateGit(state.estate);
+      applyGitStateToEstate(state.estate);
       renderServices();
       renderProgressStrip();
     }
@@ -1537,7 +1535,14 @@ async function refreshStatus({ explicit = false, force = false } = {}) {
     if (reqSeq !== state.statusSeq) {
       return;
     }
-    hydrateEstateGit(payload.data);
+    if (payload.gitIncluded === true && Array.isArray(payload.data?.services)) {
+      for (const row of payload.data.services) {
+        if (row.git && row.git.repository) {
+          state.gitByRepository.set(row.git.repository, row.git);
+        }
+      }
+    }
+    applyGitStateToEstate(payload.data);
     state.estate = payload.data;
     const hasConfiguredRepos = (state.estate?.services || []).some((r) => Boolean(r.repository || r.git));
     if (dom.btnRefreshGit) {
@@ -4044,6 +4049,7 @@ async function handleBulkGitOp(op, button) {
   try {
     const fn = op === 'fetch' ? gitFetch : gitPull;
     await runAction([button], () => fn(explicitTargets, { all: allFlag, async: true }), {
+      refreshGit: true,
       activity: {
         title: `${op === 'fetch' ? 'Fetching' : 'Pulling'} Repositories`,
         target: scope.badge,
@@ -4397,10 +4403,10 @@ function init() {
     renderServices();
   });
 
-  dom.btnServicesLocalOnly.addEventListener('click', () => {
+  dom.btnServicesLocalOnly.addEventListener('click', async () => {
     state.servicesFilter.localOnly = !state.servicesFilter.localOnly;
     renderServices();
-    refreshStatus({ explicit: false });
+    await refreshStatus({ explicit: false, force: true });
     if (!state.servicesFilter.localOnly) {
       const hasUnloadedRepo = (state.estate?.services || []).some(
         (r) => r.repository && !state.gitByRepository.has(r.repository),
