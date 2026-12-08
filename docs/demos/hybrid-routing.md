@@ -8,11 +8,11 @@ End-to-end hybrid workflow: Profile application, Gateway Reconciliation, bare st
 ```console
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER  HEALTH   BUILD       GIT      PORT   PID  UPTIME  RSS  PRIVATE  STALE
-broker         REMOTE  NONE   STOPPED  NO_BUILDER  NO_REPO  16161  -    -       -    -        no
-orders         REMOTE  NONE   STOPPED  NO_BUILDER  NO_REPO  18101  -    -       -    -        no
-pricing        REMOTE  NONE   STOPPED  NO_BUILDER  NO_REPO  18102  -    -       -    -        no
-notifications  REMOTE  NONE   STOPPED  NO_BUILDER  NO_REPO  18103  -    -       -    -        no
+SERVICE        ROUTE   OWNER  STATE    HEALTH  BUILD       GIT      PORT   PID  UPTIME  RSS  PRIVATE  STALE
+broker         REMOTE  NONE   STOPPED  -       NO_BUILDER  NO_REPO  16161  -    -       -    -        no
+orders         REMOTE  NONE   STOPPED  -       NO_BUILDER  NO_REPO  18101  -    -       -    -        no
+pricing        REMOTE  NONE   STOPPED  -       NO_BUILDER  NO_REPO  18102  -    -       -    -        no
+notifications  REMOTE  NONE   STOPPED  -       NO_BUILDER  NO_REPO  18103  -    -       -    -        no
 Gateway: port 18080, NONE, STOPPED, OFFLINE
 ```
 
@@ -23,7 +23,7 @@ $ procomp profile use orders-local
 Applied profile 'orders-local' (3 LOCAL, 1 REMOTE)
 
 $ procomp gateway start
-Gateway: spawned MANAGED (procomp) [PID 10000, HEALTHY] -> http://127.0.0.1:18080
+Gateway: spawned MANAGED (procomp) [PID 10000, RUNNING/HEALTHY] -> http://127.0.0.1:18080
 
 $ procomp gateway reconcile
 Gateway: reconciled 4 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC)
@@ -32,6 +32,7 @@ $ procomp gateway status
 Gateway:         wiremock (http://127.0.0.1:18080)
 Port:            18080
 Owner:           MANAGED (procomp)
+State:           RUNNING
 Health:          HEALTHY
 PID:             10000
 Uptime:          5s
@@ -43,19 +44,19 @@ Sync Status:     IN_SYNC
 ```console
 $ procomp start
 Scope: LOCAL slice (matches profile 'orders-local', 3 services)
-broker: spawned MANAGED (procomp) [PID 10001, HEALTHY]
-orders: spawned MANAGED (procomp) [PID 10002, HEALTHY]
-notifications: spawned MANAGED (procomp) [PID 10003, HEALTHY]
+broker: spawned MANAGED (procomp) [PID 10001, RUNNING/HEALTHY]
+orders: spawned MANAGED (procomp) [PID 10002, RUNNING/HEALTHY]
+notifications: spawned MANAGED (procomp) [PID 10003, RUNNING/HEALTHY]
 Summary: 3 started, 0 reused.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  -        no
-orders         LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  -        no
-pricing        REMOTE  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
-notifications  LOCAL   MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE        ROUTE   OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  5s      128 MB  -        no
+orders         LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  5s      128 MB  -        no
+pricing        REMOTE  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL   MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  5s      128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 480 MB RSS (3 services + Gateway)
 ```
 
@@ -64,7 +65,7 @@ Memory: 480 MB RSS (3 services + Gateway)
 ```console
 $ procomp start pricing
 Scope: Explicit selection (1 service)
-pricing: spawned MANAGED (procomp) [PID 10004, HEALTHY]
+pricing: spawned MANAGED (procomp) [PID 10004, RUNNING/HEALTHY]
   note: route remains REMOTE (run 'procomp route pricing local' to route locally)
 Summary: 1 started, 0 reused.
 
@@ -73,12 +74,12 @@ Updated route: pricing -> LOCAL
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE  OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  -        no
-orders         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  10s     128 MB  -        no
-pricing        LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18102  10004  5s      128 MB  -        no
-notifications  LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, DRIFTED (1)
+SERVICE        ROUTE  OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  10s     128 MB  -        no
+orders         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  10s     128 MB  -        no
+pricing        LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18102  10004  5s      128 MB  -        no
+notifications  LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  10s     128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, DRIFTED (1)
 Memory: 608 MB RSS (4 services + Gateway)
 ```
 
@@ -90,12 +91,12 @@ Gateway: reconciled 4 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC) [clea
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE  OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  15s     128 MB  -        no
-orders         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  15s     128 MB  -        no
-pricing        LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18102  10004  10s     128 MB  -        no
-notifications  LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  15s     128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE        ROUTE  OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  15s     128 MB  -        no
+orders         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  15s     128 MB  -        no
+pricing        LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18102  10004  10s     128 MB  -        no
+notifications  LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  15s     128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 608 MB RSS (4 services + Gateway)
 ```
 
@@ -110,11 +111,11 @@ Summary: 1 stopped.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE  OWNER    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  20s     128 MB  -        no
-orders         LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  20s     128 MB  -        no
-pricing        LOCAL  NONE     STOPPED  NO_BUILDER  NO_REPO  18102  -      -       -       -        no
-notifications  LOCAL  MANAGED  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  20s     128 MB  -        no
-Gateway: port 18080, MANAGED, HEALTHY, PID 10000, 96 MB RSS, IN SYNC
+SERVICE        ROUTE  OWNER    STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  16161  10001  20s     128 MB  -        no
+orders         LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18101  10002  20s     128 MB  -        no
+pricing        LOCAL  NONE     STOPPED  -        NO_BUILDER  NO_REPO  18102  -      -       -       -        no
+notifications  LOCAL  MANAGED  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18103  10003  20s     128 MB  -        no
+Gateway: port 18080, MANAGED, RUNNING (HEALTHY), PID 10000, 96 MB RSS, IN SYNC
 Memory: 480 MB RSS (3 services + Gateway)
 ```

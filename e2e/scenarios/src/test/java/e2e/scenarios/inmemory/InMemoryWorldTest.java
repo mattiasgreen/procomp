@@ -139,14 +139,15 @@ final class InMemoryWorldTest {
         world.triggerActor(new ExternalActorEvent.KillManagedService("orders"));
 
         CliResult crashedStatus = assertOk(world.runProcomp("status", "--json"), "status crashed");
-        assertTrue(crashedStatus.stdout().contains("\"health\":\"CRASHED\""), crashedStatus.stdout());
+        assertTrue(crashedStatus.stdout().contains("\"state\":\"CRASHED\""), crashedStatus.stdout());
 
         CliResult errLogs = assertOk(world.runProcomp("logs", "orders", "--err"), "logs --err");
         assertTrue(errLogs.stdout().contains("SIGKILL"), errLogs.stdout());
 
         assertOk(world.runProcomp("start", "orders"), "recover crashed orders");
         CliResult recovered = assertOk(world.runProcomp("status", "--json"), "status recovered");
-        assertFalse(recovered.stdout().contains("\"health\":\"CRASHED\""), recovered.stdout());
+        assertFalse(recovered.stdout().contains("\"state\":\"CRASHED\""), recovered.stdout());
+        assertTrue(recovered.stdout().contains("\"state\":\"RUNNING\""), recovered.stdout());
         assertTrue(recovered.stdout().contains("\"health\":\"HEALTHY\""), recovered.stdout());
     }
 

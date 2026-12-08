@@ -85,7 +85,8 @@ public final class DomainJson {
             sObj.put("route", Json.str(row.route().name()));
             sObj.put("owner", Json.str(row.ownership().name()));
             sObj.put("provenance", strOrNull(row.provenance()));
-            sObj.put("health", Json.str(row.health().name()));
+            sObj.put("state", Json.str(row.lifecycle().name()));
+            sObj.put("health", strOrNull(row.health().map(Enum::name)));
             sObj.put("port", numOrNull(row.port()));
             sObj.put("pid", numOrNull(row.pid()));
             sObj.put("startedAt", strOrNull(row.startedAt().map(Instant::toString)));
@@ -359,7 +360,8 @@ public final class DomainJson {
         root.put("liveGatewayRoute", strOrNull(report.liveGatewayRoute()));
         root.put("owner", Json.str(report.ownership().name()));
         root.put("provenance", strOrNull(report.provenance()));
-        root.put("health", Json.str(report.health().name()));
+        root.put("state", Json.str(report.lifecycle().name()));
+        root.put("health", strOrNull(report.health().map(Enum::name)));
         root.put("pid", numOrNull(report.pid()));
         root.put("uptimeSeconds", uptimeOrNull(report.uptime()));
         root.put("commandLine", strOrNull(report.commandLine()));
@@ -416,7 +418,8 @@ public final class DomainJson {
             oObj.put("desiredRoute", Json.str(item.desiredRoute().name()));
             oObj.put("owner", Json.str(item.discovery().ownership().name()));
             oObj.put("provenance", strOrNull(item.discovery().provenance()));
-            oObj.put("health", Json.str(item.discovery().health().name()));
+            oObj.put("state", Json.str(item.discovery().lifecycle().name()));
+            oObj.put("health", strOrNull(item.discovery().health().map(Enum::name)));
             oObj.put("pid", numOrNull(item.discovery().pid()));
             oObj.put("healthEndpoint", strOrNull(item.discovery().healthEndpoint()));
             oObj.put("healthResponse", Json.str(item.discovery().healthResponse()));
@@ -459,7 +462,8 @@ public final class DomainJson {
             oObj.put("desiredRoute", Json.str(item.desiredRoute().name()));
             oObj.put("owner", Json.str(item.discovery().ownership().name()));
             oObj.put("provenance", strOrNull(item.discovery().provenance()));
-            oObj.put("health", Json.str(item.discovery().health().name()));
+            oObj.put("state", Json.str(item.discovery().lifecycle().name()));
+            oObj.put("health", strOrNull(item.discovery().health().map(Enum::name)));
             oObj.put("pid", numOrNull(item.discovery().pid()));
             oObj.put("healthEndpoint", strOrNull(item.discovery().healthEndpoint()));
             oObj.put("healthResponse", Json.str(item.discovery().healthResponse()));
@@ -498,7 +502,8 @@ public final class DomainJson {
         root.put("adminUrl", Json.str(result.gateway().adminUrl()));
         root.put("owner", Json.str(result.discovery().ownership().name()));
         root.put("provenance", strOrNull(result.discovery().provenance()));
-        root.put("health", Json.str(result.discovery().health().name()));
+        root.put("state", Json.str(result.discovery().lifecycle().name()));
+        root.put("health", strOrNull(result.discovery().health().map(Enum::name)));
         root.put("pid", numOrNull(result.discovery().pid()));
         root.put("healthEndpoint", strOrNull(result.discovery().healthEndpoint()));
         root.put("healthResponse", Json.str(result.discovery().healthResponse()));
@@ -523,7 +528,8 @@ public final class DomainJson {
         root.put("adminUrl", Json.str(result.gateway().adminUrl()));
         root.put("owner", Json.str(result.discovery().ownership().name()));
         root.put("provenance", strOrNull(result.discovery().provenance()));
-        root.put("health", Json.str(result.discovery().health().name()));
+        root.put("state", Json.str(result.discovery().lifecycle().name()));
+        root.put("health", strOrNull(result.discovery().health().map(Enum::name)));
         root.put("pid", numOrNull(result.discovery().pid()));
         root.put("healthEndpoint", strOrNull(result.discovery().healthEndpoint()));
         root.put("healthResponse", Json.str(result.discovery().healthResponse()));
@@ -940,7 +946,8 @@ public final class DomainJson {
         target.put("adminUrl", Json.str(report.gateway().adminUrl()));
         target.put("owner", Json.str(report.discovery().ownership().name()));
         target.put("provenance", strOrNull(report.discovery().provenance()));
-        target.put("health", Json.str(report.discovery().health().name()));
+        target.put("state", Json.str(report.discovery().lifecycle().name()));
+        target.put("health", strOrNull(report.discovery().health().map(Enum::name)));
         target.put("pid", numOrNull(report.discovery().pid()));
         target.put("uptimeSeconds", uptimeOrNull(report.uptime()));
         target.put("rssBytes", numOrNull(report.rssBytes()));

@@ -61,7 +61,8 @@ public final class GatewayCliTest {
         Assert.assertEquals(0, offlineStatus.exitCode(), "gateway status --json offline exits 0; stderr=" + offlineStatus.stderr());
         JsonValue.JsonObject offlineObj = (JsonValue.JsonObject) Assert.assertOk(Json.parse(offlineStatus.stdout().trim()), "valid json");
         Assert.assertEquals("NONE", ((JsonValue.JsonString) offlineObj.get("owner").orElseThrow()).value(), "offline owner NONE");
-        Assert.assertEquals("STOPPED", ((JsonValue.JsonString) offlineObj.get("health").orElseThrow()).value(), "offline health STOPPED");
+        Assert.assertEquals("STOPPED", ((JsonValue.JsonString) offlineObj.get("state").orElseThrow()).value(), "offline state STOPPED");
+        Assert.assertEquals(JsonValue.JsonNull.INSTANCE, offlineObj.get("health").orElseThrow(), "offline health null");
         Assert.assertEquals("OFFLINE", ((JsonValue.JsonString) offlineObj.get("syncStatus").orElseThrow()).value(), "offline syncStatus OFFLINE");
         Assert.assertNotContains(offlineStatus.stdout(), "top-secret-gw-token", "status --json never leaks secrets");
 

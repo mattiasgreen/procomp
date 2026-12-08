@@ -46,28 +46,27 @@ Project
 
 ### Discovery (Read-Only Observation)
 
-`Discovery` determines what is running for a `Service` (or `Gateway`), who owns it, its `Health State`, and—when a `Repository` is configured—its local, zero-network Git state (branch, dirty/untracked count, ahead/behind counts, local fetch age from `.git/FETCH_HEAD` or `.git/HEAD`, and latest `Git Run`). It never mutates state and never makes network calls.
+`Discovery` determines what is running for a `Service` (or `Gateway`), who owns it, its `Lifecycle State` and `Health Status`, and—when a `Repository` is configured—its local, zero-network Git state (branch, dirty/untracked count, ahead/behind counts, local fetch age from `.git/FETCH_HEAD` or `.git/HEAD`, and latest `Git Run`). It never mutates state and never makes network calls.
 
 1. Check if `procomp` has a recorded `Managed` PID for the `Service`:
-   - Alive (matching PID and start time) → **`Managed`** (evaluate health; do **not** assume `STARTING`).
-   - Exited unexpectedly (or PID recycled after reboot) → if a live process is now listening on `localport`, fall through to step 2 (`Unmanaged` / `Conflict`); otherwise **`Managed`** with `Health State = CRASHED`.
+   - Alive (matching PID and start time) → **`Managed`** (`Lifecycle State = RUNNING` with `Health Status = HEALTHY` or `UNHEALTHY`, or `STOPPING` while within the termination window).
+   - Exited unexpectedly (or PID recycled after reboot) → if a live process is now listening on `localport`, fall through to step 2 (`Unmanaged` / `Conflict`); otherwise **`Managed`** with `Lifecycle State = CRASHED`.
 2. Otherwise, check if a process is listening on `localport`:
-   - Passes the `Service`'s health check → **`Unmanaged`** (`HEALTHY`, optionally tagged `IDE` if an ancestor is a known IDE).
-   - Health check not yet passing, **and** an ancestor is a known IDE (still booting in debugger) → **`Unmanaged`** (`STARTING`).
-   - Otherwise → **`Conflict`**.
+   - Passes the `Service`'s health check → **`Unmanaged`** (`RUNNING`, `HEALTHY`, optionally tagged `IDE` if an ancestor is a known IDE).
+   - Health check failing, **and** an ancestor is a known IDE → **`Unmanaged`** (`RUNNING`, `UNHEALTHY`, tagged `IDE`).
+   - Otherwise → **`Conflict`** (`RUNNING`, `UNHEALTHY`).
 3. Otherwise → **`None`** (`STOPPED`).
 
-### Health State (5 Pure Values)
+### Lifecycle State & Health Status (Orthogonal Axes)
 
-| State | Meaning |
-| :--- | :--- |
-| `STOPPED` | No active local `Process`. |
-| `STARTING` | `Process` is alive, but its health check is not currently passing. |
-| `HEALTHY` | `Process` is alive and passing its health check. |
-| `STOPPING` | A `Managed` `Process` whose graceful/forced termination has been initiated (bounded by the termination period). |
-| `CRASHED` | A `Managed` `Process` exited unexpectedly. |
+| Lifecycle State (`STATE`) | Meaning | `HEALTH` |
+| :--- | :--- | :--- |
+| `STOPPED` | No active local `Process`. | `—` |
+| `RUNNING` | Local `Process` is alive. | `HEALTHY` or `UNHEALTHY` |
+| `STOPPING` | A `Managed` `Process` whose graceful/forced termination has been initiated (bounded by the termination period). | `—` |
+| `CRASHED` | A `Managed` `Process` exited unexpectedly. | `—` |
 
-Uptime is displayed alongside `Health State` so a human can tell whether a `STARTING` process just booted or has been running and is currently failing health. `STOPPING` is persisted in the `Managed` `Process` record (`stopRequestedAt`) for the duration of the termination window so CLI and Web UI agree without client-side state.
+`Health Status` (`HEALTHY` or `UNHEALTHY`) exists **only** when `Lifecycle State = RUNNING`. `procomp` never guesses whether an `UNHEALTHY` process is still booting or has lost a dependency; uptime and `Inspection` details surface the exact reason. `STOPPING` is persisted in the `Managed` `Process` record (`stopRequestedAt`) for the duration of the termination window so CLI and Web UI agree without client-side state.
 
 ### Health Check Evaluation
 
@@ -108,7 +107,7 @@ All CLI flags use standard `--kebab-case`. Global flags (`--config <path>`, `-v`
 | `procomp start [service...]` | Runs pre-start `Discovery` per target (`None`/`CRASHED` → spawn `Managed`; `Managed`/`Unmanaged` → reuse without duplicating; `Conflict` → fail fast with `Inspection` details). Bare `start` targets all `LOCAL`-routed Services. Waits for `HEALTHY` by default (`-d`/`--detach` to return immediately). Never auto-builds or mutates the `Routing Table`. |
 | `procomp stop [service...]` | Stops `Managed` Service `Process`(es) cleanly. Bare `stop` stops all `Managed` Services while leaving the `Gateway` running (`--all` also stops a `Managed` `Gateway`). Never kills `Unmanaged` Processes. Killing a `Conflict` requires explicit consent. |
 | `procomp restart [service...]` | Restarts `Managed` Service `Process`(es) with preflight validation (conflicts, `STOPPING` state, and launch plans) *before* stopping any running `Process`. Bare `restart` targets currently running `Managed` Services only; explicit targets start `STOPPED`/`CRASHED` Services, spare `Unmanaged` Services, and fail fast on `Conflict` or `STOPPING`. Supports `-d`/`--detach` and `--timeout <seconds>`. Never mutates the `Routing Table` or `Gateway`. |
-| `procomp status` | Prints a concise table (`SERVICE`, `ROUTE`, `OWNER`, `HEALTH`, `BUILD`, `GIT`, `PORT`, `PID`, `UPTIME`, `RSS`, `STALE`) plus a one-line `Gateway` summary and a `Total RSS` summary when any Process is running. `BUILD` spells out explicit states (`RUNNING`, `SUCCEEDED`, `FAILED`, `UNKNOWN`, `ARTIFACT_PRESENT`, `NOT_BUILT`, `NO_BUILDER`). `GIT` shows compact zero-network `Repository` state (branch, `*` dirty, `↑`/`↓`, fetch-age warning, `DETACHED@sha`, `NOT_CLONED`, `NO_REPO`, or active `Git Run`). |
+| `procomp status` | Prints a concise table (`SERVICE`, `ROUTE`, `OWNER`, `STATE`, `HEALTH`, `BUILD`, `GIT`, `PORT`, `PID`, `UPTIME`, `RSS`, `STALE`) plus a one-line `Gateway` summary and a `Total RSS` summary when any Process is running. `BUILD` spells out explicit states (`RUNNING`, `SUCCEEDED`, `FAILED`, `UNKNOWN`, `ARTIFACT_PRESENT`, `NOT_BUILT`, `NO_BUILDER`). `GIT` shows compact zero-network `Repository` state (branch, `*` dirty, `↑`/`↓`, fetch-age warning, `DETACHED@sha`, `NOT_CLONED`, `NO_REPO`, or active `Git Run`). |
 | `procomp inspect <service>` | Deep read-only `Inspection` of a Service's local `Process` (including `RSS` and context-aware diagnostic commands), latest `Build Run`, and `Repository` / latest `Git Run`. |
 | `procomp logs <service>` | Minimal raw log reader for `<service>.out.log` (or `<service>.err.log` with `--err`, build logs with `--build`, or Git logs with `--git`). Supports `-n <lines>`, `-f` (follow), `--err`, `--build`, `--git`, and `--path`. Zero JSON parsing, merging, or filtering in v1. |
 
@@ -146,7 +145,7 @@ All `procomp git` commands accept `Service` or `Repository` names (canonical `Re
 | `procomp gateway start` | Runs `Discovery` on the `Gateway` (`Unmanaged` → reuse; `None`/`CRASHED` → spawn `Managed`; `Conflict` → fail fast). |
 | `procomp gateway stop` | Stops a `Managed` `Gateway` `Process` (never kills an `Unmanaged` `Gateway`). |
 | `procomp gateway restart` | Restarts a `Managed` `Gateway` `Process` (or starts when `STOPPED`/`CRASHED`; spares `Unmanaged`; fails fast on `Conflict` or `STOPPING`). Supports `-d`/`--detach` and `--timeout <seconds>`. |
-| `procomp gateway status` | Shows `Gateway` ownership, `Health State`, and whether live mappings match the `Routing Table`. |
+| `procomp gateway status` | Shows `Gateway` ownership, `Lifecycle State`, `Health Status`, and whether live mappings match the `Routing Table`. |
 | `procomp gateway reconcile` | Converges the live `Gateway` mappings to match the Project's `Routing Table`. |
 | `procomp gateway logs` | Minimal raw log reader for `gateway.out.log` (or `gateway.err.log` with `--err`). Supports `-n <lines>`, `-f` (follow), `--err`, and `--path`. |
 

@@ -35,7 +35,7 @@ This repository uses **Domain Modeling Made Functional (DMMF)** + **FCIS** + **J
 
 ## Web UI State & Spinners
 
-- Derive cell spinners from server-reported domain state (`STARTING`, `STOPPING`, `BuildRun` `RUNNING`/`QUEUED`, `GitRun` `RUNNING`/`QUEUED`, and `activeOperations`) through a single helper (`isCellBusy`) so CLI-initiated and UI-initiated operations render identically after any refresh.
+- Derive cell spinners from server-reported transitional domain state (`STOPPING`, `BuildRun` `RUNNING`/`QUEUED`, `GitRun` `RUNNING`/`QUEUED`, and `activeOperations`) through a single helper (`isCellBusy`) so CLI-initiated and UI-initiated operations render identically after any refresh. Never spin on passive `UNHEALTHY` health status.
 - Keep client-only pending state strictly to the single reference-counted HTTP request-acknowledgement map (`inFlightCells`). Avoid adding parallel per-action `pending*` Sets or Maps that drift from refreshed server state.
 - Always pass `{ force: true }` on post-action status refreshes so an earlier in-flight poll cannot swallow or overwrite the post-action state.
 

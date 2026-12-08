@@ -10,7 +10,6 @@ import procomp.core.process.DiscoveryEvidence;
 import procomp.core.process.DiscoveryInput;
 import procomp.core.process.DiscoveryResult;
 import procomp.core.process.HealthCheck;
-import procomp.core.process.HealthState;
 import procomp.core.process.HostMemory;
 import procomp.core.process.InspectionReport;
 import procomp.core.process.ManagedProcessRecord;
@@ -18,6 +17,7 @@ import procomp.core.process.ObservedProcess;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortBinding;
 import procomp.core.process.PortSnapshot;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.process.ProcessMemory;
 import procomp.core.process.ProcessPlanner;
 import procomp.core.process.ProcessPlanner.RestartAction;
@@ -174,7 +174,7 @@ final class ProcessLifecycle {
 
     Optional<Long> resolveRssBytes(DiscoveryResult discovery, Map<Long, Long> rssSnapshot) {
         Optional<Long> resolved = DiscoveryEngine.resolveRssBytes(discovery, rssSnapshot);
-        if (resolved.isEmpty() && discovery.health().isLive() && discovery.pid().isPresent()) {
+        if (resolved.isEmpty() && discovery.lifecycle().isLive() && discovery.pid().isPresent()) {
             observer.diagnostic(
                 DiagnosticCategory.DISCOVERY,
                 discovery.target() + ": RSS unavailable for PID " + discovery.pid().get()
@@ -185,7 +185,7 @@ final class ProcessLifecycle {
 
     ProcessMemory resolveProcessMemory(DiscoveryResult discovery, Map<Long, ProcessMemory> memorySnapshot) {
         ProcessMemory resolved = DiscoveryEngine.resolveProcessMemory(discovery, memorySnapshot);
-        if (resolved.rssBytes().isEmpty() && discovery.health().isLive() && discovery.pid().isPresent()) {
+        if (resolved.rssBytes().isEmpty() && discovery.lifecycle().isLive() && discovery.pid().isPresent()) {
             observer.diagnostic(
                 DiagnosticCategory.DISCOVERY,
                 discovery.target() + ": RSS unavailable for PID " + discovery.pid().get()
@@ -323,7 +323,7 @@ final class ProcessLifecycle {
         observer.diagnostic(
             DiagnosticCategory.DISCOVERY,
             target.name() + ": managed record PID " + rec.pid() + " -> " + discovery.ownership()
-                + " / " + discovery.health()
+                + " / " + discovery.lifecycle() + discovery.health().map(h -> " (" + h + ")").orElse("")
         );
         return Result.ok(new DiscoveryContext(target, Optional.of(rec), discovery));
     }
@@ -354,7 +354,8 @@ final class ProcessLifecycle {
         ));
         observer.diagnostic(
             DiagnosticCategory.DISCOVERY,
-            target.name() + ": " + discovery.ownership() + " / " + discovery.health()
+            target.name() + ": " + discovery.ownership() + " / " + discovery.lifecycle()
+                + discovery.health().map(h -> " (" + h + ")").orElse("")
                 + discovery.pid().map(p -> " (PID " + p + ")").orElse("")
         );
         return Result.ok(new DiscoveryContext(target, managedRecord, discovery));
@@ -423,7 +424,7 @@ final class ProcessLifecycle {
     ) {
         DiscoveryResult disc = ctx.discovery();
         Map<Long, ProcessMemory> memoryMap = Map.of();
-        if (disc.health().isLive()
+        if (disc.lifecycle().isLive()
             && disc.pid().isPresent()
             && (disc.process().flatMap(ObservedProcess::rssBytes).isEmpty()
                 || disc.process().flatMap(ObservedProcess::privateBytes).isEmpty())) {
@@ -438,7 +439,7 @@ final class ProcessLifecycle {
             clock.now(),
             memoryMap
         );
-        if (report.rssBytes().isEmpty() && disc.health().isLive() && disc.pid().isPresent()) {
+        if (report.rssBytes().isEmpty() && disc.lifecycle().isLive() && disc.pid().isPresent()) {
             observer.diagnostic(
                 DiagnosticCategory.DISCOVERY,
                 disc.target() + ": RSS unavailable for PID " + disc.pid().get()
@@ -605,8 +606,8 @@ final class ProcessLifecycle {
                             spec.id(),
                             "Reusing existing " + ctx.discovery().ownership().name()
                                 + ctx.discovery().pid()
-                                    .map(p -> " " + spec.processNoun() + " (PID " + p + ", STARTING)")
-                                    .orElse(" " + spec.processNoun() + " (STARTING)")
+                                    .map(p -> " " + spec.processNoun() + " (PID " + p + ", RUNNING/UNHEALTHY)")
+                                    .orElse(" " + spec.processNoun() + " (RUNNING/UNHEALTHY)")
                         ));
                     }
                     Result<DiscoveryContext, DomainError> discRes = spec.discoverer().get();
@@ -1306,14 +1307,14 @@ final class ProcessLifecycle {
                 DiscoveryResult disc = ctx.discovery();
 
                 if (target.expectedOwnership() == Ownership.UNMANAGED
-                    && (disc.health() == HealthState.STOPPED || disc.health() == HealthState.CRASHED)) {
+                    && !disc.lifecycle().isLive()) {
                     return Result.err(DomainError.of(
                         "PROCESS_EXITED",
                         "Reused process for " + target.displayLabel() + " exited before becoming HEALTHY",
                         Map.of(target.detailKey(), target.id())
                     ));
                 }
-                if (disc.health() == HealthState.CRASHED) {
+                if (disc.lifecycle() == ProcessLifecycleState.CRASHED) {
                     return Result.err(DomainError.of(
                         "PROCESS_CRASHED",
                         target.displayLabel() + " exited unexpectedly while starting"
@@ -1327,14 +1328,14 @@ final class ProcessLifecycle {
                         )
                     ));
                 }
-                if (disc.ownership() == Ownership.NONE && disc.health() == HealthState.STOPPED) {
+                if (disc.ownership() == Ownership.NONE && disc.lifecycle() == ProcessLifecycleState.STOPPED) {
                     return Result.err(DomainError.of(
                         "PROCESS_EXITED",
                         "Reused process for " + target.displayLabel() + " exited before becoming HEALTHY",
                         Map.of(target.detailKey(), target.id())
                     ));
                 }
-                if (disc.health() == HealthState.HEALTHY) {
+                if (disc.isHealthy()) {
                     resolved.put(target.id(), disc);
                     observer.onEvent(new ProgressEvent.StatusMessage(target.id(), target.healthyMessage()));
                 } else {

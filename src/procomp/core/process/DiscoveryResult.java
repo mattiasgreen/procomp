@@ -32,8 +32,16 @@ public record DiscoveryResult(
         return state.provenance();
     }
 
-    public HealthState health() {
+    public ProcessLifecycleState lifecycle() {
+        return state.lifecycle();
+    }
+
+    public Optional<HealthStatus> health() {
         return state.health();
+    }
+
+    public boolean isHealthy() {
+        return state.health().map(h -> h == HealthStatus.HEALTHY).orElse(false);
     }
 
     public Optional<Long> pid() {
@@ -57,7 +65,7 @@ public record DiscoveryResult(
      */
     public Optional<Duration> uptime(Instant now) {
         Objects.requireNonNull(now, "now must not be null");
-        if (health() == HealthState.STOPPED || health() == HealthState.CRASHED || startedAt().isEmpty()) {
+        if (!lifecycle().isLive() || startedAt().isEmpty()) {
             return Optional.empty();
         }
         Duration elapsed = Duration.between(startedAt().get(), now);

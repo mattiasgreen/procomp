@@ -6,8 +6,9 @@ import procomp.core.common.Json;
 import procomp.core.common.JsonValue;
 import procomp.core.common.Result;
 import procomp.core.gateway.GatewaySyncStatus;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.Ownership;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.project.Project;
 import procomp.core.routing.Route;
 import procomp.fakes.FakeClock;
@@ -73,7 +74,8 @@ public final class StatusShellTest {
         Assert.assertEquals("zebra", row0.service(), "preserves project order: zebra first");
         Assert.assertEquals(Route.REMOTE, row0.route(), "zebra route REMOTE");
         Assert.assertEquals(Ownership.NONE, row0.ownership(), "zebra owner NONE");
-        Assert.assertEquals(HealthState.STOPPED, row0.health(), "zebra health STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, row0.lifecycle(), "zebra lifecycle STOPPED");
+        Assert.assertEquals(Optional.empty(), row0.health(), "zebra health empty");
         Assert.assertEquals(Optional.of(9001), row0.port(), "zebra port");
         Assert.assertEquals(Optional.empty(), row0.pid(), "zebra pid empty");
         Assert.assertEquals(Optional.empty(), row0.uptime(), "zebra uptime empty");
@@ -155,7 +157,8 @@ public final class StatusShellTest {
         GatewayShell.GatewayStatusReport offlineGw = offline.gateway().report().orElseThrow();
         Assert.assertEquals(8080, offlineGw.gateway().port(), "gateway port 8080");
         Assert.assertEquals(Ownership.NONE, offlineGw.discovery().ownership(), "gateway owner NONE");
-        Assert.assertEquals(HealthState.STOPPED, offlineGw.discovery().health(), "gateway STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, offlineGw.discovery().lifecycle(), "gateway STOPPED");
+        Assert.assertEquals(Optional.empty(), offlineGw.discovery().health(), "gateway health empty");
         Assert.assertEquals(GatewaySyncStatus.OFFLINE, offlineGw.drift().syncStatus(), "gateway OFFLINE");
         Assert.assertEquals(5, offline.services().size(), "all 5 services reported in order");
 
@@ -163,7 +166,8 @@ public final class StatusShellTest {
         Assert.assertEquals("orders", ordersRow.service(), "orders first");
         Assert.assertEquals(Route.LOCAL, ordersRow.route(), "orders LOCAL");
         Assert.assertEquals(Ownership.MANAGED, ordersRow.ownership(), "orders MANAGED");
-        Assert.assertEquals(HealthState.HEALTHY, ordersRow.health(), "orders HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ordersRow.lifecycle(), "orders RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), ordersRow.health(), "orders HEALTHY");
         Assert.assertEquals(Optional.of(9001), ordersRow.port(), "orders port");
         Assert.assertEquals(Optional.of(4100L), ordersRow.pid(), "orders pid");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(15)), ordersRow.uptime(), "orders uptime");
@@ -174,7 +178,8 @@ public final class StatusShellTest {
         Assert.assertEquals(Route.REMOTE, billingRow.route(), "billing REMOTE");
         Assert.assertEquals(Ownership.UNMANAGED, billingRow.ownership(), "billing UNMANAGED");
         Assert.assertEquals(Optional.of("IDE"), billingRow.provenance(), "billing provenance IDE");
-        Assert.assertEquals(HealthState.HEALTHY, billingRow.health(), "billing HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, billingRow.lifecycle(), "billing RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), billingRow.health(), "billing HEALTHY");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(2)), billingRow.uptime(), "billing uptime");
         Assert.assertFalse(billingRow.stale(), "billing not stale");
 
@@ -182,14 +187,16 @@ public final class StatusShellTest {
         Assert.assertEquals("payments", paymentsRow.service(), "payments third");
         Assert.assertEquals(Route.LOCAL, paymentsRow.route(), "payments LOCAL");
         Assert.assertEquals(Ownership.CONFLICT, paymentsRow.ownership(), "payments CONFLICT");
-        Assert.assertEquals(HealthState.STARTING, paymentsRow.health(), "payments conflict health STARTING");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, paymentsRow.lifecycle(), "payments conflict lifecycle RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), paymentsRow.health(), "payments conflict health UNHEALTHY");
         Assert.assertEquals(Optional.of(6300L), paymentsRow.pid(), "payments conflict pid");
 
         StatusShell.ServiceStatusRow inventoryRow = offline.services().get(3);
         Assert.assertEquals("inventory", inventoryRow.service(), "inventory fourth");
         Assert.assertEquals(Route.REMOTE, inventoryRow.route(), "inventory REMOTE");
         Assert.assertEquals(Ownership.MANAGED, inventoryRow.ownership(), "inventory MANAGED");
-        Assert.assertEquals(HealthState.CRASHED, inventoryRow.health(), "inventory CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, inventoryRow.lifecycle(), "inventory CRASHED");
+        Assert.assertEquals(Optional.empty(), inventoryRow.health(), "inventory crashed has no health");
         Assert.assertEquals(Optional.of(7400L), inventoryRow.pid(), "inventory crashed pid retained");
         Assert.assertEquals(Optional.empty(), inventoryRow.uptime(), "crashed has no uptime");
         Assert.assertFalse(inventoryRow.stale(), "crashed not stale");
@@ -198,7 +205,8 @@ public final class StatusShellTest {
         Assert.assertEquals("shipping", shippingRow.service(), "shipping fifth");
         Assert.assertEquals(Route.REMOTE, shippingRow.route(), "shipping REMOTE");
         Assert.assertEquals(Ownership.NONE, shippingRow.ownership(), "shipping NONE");
-        Assert.assertEquals(HealthState.STOPPED, shippingRow.health(), "shipping STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, shippingRow.lifecycle(), "shipping STOPPED");
+        Assert.assertEquals(Optional.empty(), shippingRow.health(), "shipping stopped has no health");
 
         // Phase B: Gateway MANAGED + HEALTHY + DRIFTED -> reconcile -> IN_SYNC
         Assert.assertOk(stateStore.writeManagedProcess("acme", ProcessKey.gateway(), new ManagedProcessRecord.Running(
@@ -231,7 +239,8 @@ public final class StatusShellTest {
         StatusShell.EstateStatus drifted = Assert.assertOk(statusShell.status(project), "status with drifted gateway");
         GatewayShell.GatewayStatusReport driftedGw = drifted.gateway().report().orElseThrow();
         Assert.assertEquals(Ownership.MANAGED, driftedGw.discovery().ownership(), "gateway MANAGED");
-        Assert.assertEquals(HealthState.HEALTHY, driftedGw.discovery().health(), "gateway HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, driftedGw.discovery().lifecycle(), "gateway RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), driftedGw.discovery().health(), "gateway HEALTHY");
         Assert.assertEquals(Optional.of(8100L), driftedGw.discovery().pid(), "gateway pid");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(10)), driftedGw.uptime(), "gateway uptime");
         Assert.assertEquals(GatewaySyncStatus.DRIFTED, driftedGw.drift().syncStatus(), "gateway DRIFTED");
@@ -325,7 +334,8 @@ public final class StatusShellTest {
         StatusShell.EstateStatus estate = Assert.assertOk(statusShell.status(project), "status succeeds");
         StatusShell.ServiceStatusRow row = estate.services().get(0);
         Assert.assertEquals(Ownership.MANAGED, row.ownership(), "stopping service is MANAGED, never CONFLICT");
-        Assert.assertEquals(HealthState.STOPPING, row.health(), "stopping service health is STOPPING, not STARTING");
+        Assert.assertEquals(ProcessLifecycleState.STOPPING, row.lifecycle(), "stopping service lifecycle is STOPPING");
+        Assert.assertEquals(Optional.empty(), row.health(), "stopping service has no health");
         Assert.assertEquals(0, portScanCalls[0], "port scan skipped when all services have managed records");
     }
 
@@ -377,7 +387,8 @@ public final class StatusShellTest {
         Assert.assertTrue(scannedPorts.contains(9001), "unmanaged service port included in batch scan");
         GatewayShell.GatewayStatusReport gw = status.gateway().report().orElseThrow();
         Assert.assertEquals(Ownership.UNMANAGED, gw.discovery().ownership(), "unmanaged gateway discovered from batch snapshot");
-        Assert.assertEquals(HealthState.HEALTHY, gw.discovery().health(), "unmanaged gateway healthy");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, gw.discovery().lifecycle(), "unmanaged gateway running");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), gw.discovery().health(), "unmanaged gateway healthy");
     }
 
     public static void testStatusAggregatesRssAcrossManagedUnmanagedConflictAndGatewayInSingleBatch() {
@@ -470,7 +481,8 @@ public final class StatusShellTest {
         StatusShell.ServiceStatusRow orders = status.services().stream()
             .filter(r -> r.service().equals("orders")).findFirst().orElseThrow();
         Assert.assertEquals(Ownership.NONE, orders.ownership(), "lingering dead-PID socket ignored -> NONE");
-        Assert.assertEquals(HealthState.STOPPED, orders.health(), "lingering dead-PID socket ignored -> STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, orders.lifecycle(), "lingering dead-PID socket ignored -> STOPPED");
+        Assert.assertEquals(Optional.empty(), orders.health(), "stopped has no health");
 
         StatusShell.ServiceStatusRow billing = status.services().stream()
             .filter(r -> r.service().equals("billing")).findFirst().orElseThrow();
@@ -684,11 +696,14 @@ public final class StatusShellTest {
             byName.put(row.service(), row);
         }
         Assert.assertEquals(Ownership.UNMANAGED, byName.get("orders").ownership(), "orders IDE listener supersedes dead record");
-        Assert.assertEquals(HealthState.HEALTHY, byName.get("orders").health(), "orders IDE is HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, byName.get("orders").lifecycle(), "orders IDE is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), byName.get("orders").health(), "orders IDE is HEALTHY");
         Assert.assertEquals(Ownership.MANAGED, byName.get("billing").ownership(), "billing with free port remains MANAGED");
-        Assert.assertEquals(HealthState.CRASHED, byName.get("billing").health(), "billing with free port remains CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, byName.get("billing").lifecycle(), "billing with free port remains CRASHED");
+        Assert.assertEquals(Optional.empty(), byName.get("billing").health(), "billing crashed has no health");
         Assert.assertEquals(Ownership.MANAGED, estate.gateway().report().orElseThrow().discovery().ownership(), "gateway with free port remains MANAGED");
-        Assert.assertEquals(HealthState.CRASHED, estate.gateway().report().orElseThrow().discovery().health(), "gateway with free port remains CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, estate.gateway().report().orElseThrow().discovery().lifecycle(), "gateway with free port remains CRASHED");
+        Assert.assertEquals(Optional.empty(), estate.gateway().report().orElseThrow().discovery().health(), "gateway crashed has no health");
     }
 
     private static Project loadRichProject(Path root, String secret) {

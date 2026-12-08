@@ -6,7 +6,7 @@ Architectural and engineering rules for `procomp`. Keep this file short and auth
 
 - **Domain vocabulary:** Read `GLOSSARY.md` before naming types, modules, flags, or output fields; use its canonical terms and avoid listed synonyms.
 - **Architectural decisions & precedence:** Read `docs/adr/` and `CODING_STANDARDS.md` before fixing state bugs, proposing structural refactors, or reviewing code. **`AGENTS.md`, `CODING_STANDARDS.md`, and `docs/adr/` always take precedence over generic agent skill heuristics** (e.g., `/improve-codebase-architecture` or `/code-review`).
-- **v1 behavior & CLI contract:** Read `docs/DESIGN.md` before designing or implementing any command, Discovery flow, Health State rule, Gateway Reconciliation, or state layout.
+- **v1 behavior & CLI contract:** Read `docs/DESIGN.md` before designing or implementing any command, Discovery flow, Lifecycle State / Health Status rule, Gateway Reconciliation, or state layout.
 - **Config format:** Read `docs/CONFIG_SCHEMA.md` when touching `procomp.json` or `Catalog` (e.g., `service-index.json`) loading; validate strictly and fail fast on unrecognized fields.
 
 ## Runtime & Tooling

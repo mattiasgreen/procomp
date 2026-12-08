@@ -88,11 +88,12 @@ final class LargeEstateScenario {
                                 if (i <= LOCAL_SLICE_COUNT) {
                                     assertEquals("LOCAL", requireString(row, "route", name), name + " route");
                                     assertEquals("MANAGED", requireString(row, "owner", name), name + " owner");
+                                    assertEquals("RUNNING", requireString(row, "state", name), name + " state");
                                     assertEquals("HEALTHY", requireString(row, "health", name), name + " health");
                                 } else {
                                     assertEquals("REMOTE", requireString(row, "route", name), name + " route");
                                     assertEquals("NONE", requireString(row, "owner", name), name + " owner");
-                                    assertEquals("STOPPED", requireString(row, "health", name), name + " health");
+                                    assertEquals("STOPPED", requireString(row, "state", name), name + " state");
                                 }
                             }
 

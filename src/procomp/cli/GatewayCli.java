@@ -223,7 +223,9 @@ public final class GatewayCli {
         String ownerText = result.discovery().ownership().name()
             + result.discovery().provenance().map(p -> " (" + p + ")").orElse("");
         String pidText = result.discovery().pid().map(p -> "PID " + p).orElse("PID -");
-        out.println("Gateway: " + verb + " " + ownerText + " [" + pidText + ", " + result.discovery().health().name()
+        String stateLabel = result.discovery().lifecycle().name()
+            + result.discovery().health().map(h -> "/" + h.name()).orElse("");
+        out.println("Gateway: " + verb + " " + ownerText + " [" + pidText + ", " + stateLabel
             + "] -> " + result.gateway().adminUrl() + (result.detached() ? " (detached)" : ""));
     }
 
@@ -245,7 +247,9 @@ public final class GatewayCli {
         String ownerText = result.discovery().ownership().name()
             + result.discovery().provenance().map(p -> " (" + p + ")").orElse("");
         String pidText = result.discovery().pid().map(p -> "PID " + p).orElse("PID -");
-        out.println("Gateway: " + verb + " " + ownerText + " [" + pidText + ", " + result.discovery().health().name()
+        String stateLabel = result.discovery().lifecycle().name()
+            + result.discovery().health().map(h -> "/" + h.name()).orElse("");
+        out.println("Gateway: " + verb + " " + ownerText + " [" + pidText + ", " + stateLabel
             + "] -> " + result.gateway().adminUrl() + (result.detached() ? " (detached)" : ""));
     }
 
@@ -269,7 +273,8 @@ public final class GatewayCli {
         out.println("Port:            " + report.gateway().port());
         out.println("Owner:           " + report.discovery().ownership().name()
             + report.discovery().provenance().map(p -> " (" + p + ")").orElse(""));
-        out.println("Health:          " + report.discovery().health().name());
+        out.println("State:           " + report.discovery().lifecycle().name());
+        out.println("Health:          " + report.discovery().health().map(Enum::name).orElse("-"));
         out.println("PID:             " + report.discovery().pid().map(Object::toString).orElse("-"));
         out.println("Uptime:          " + report.uptime().map(CliFormat::formatDuration).orElse("-"));
         out.println("Sync Status:     " + report.drift().syncStatus().name());

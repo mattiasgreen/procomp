@@ -6,11 +6,12 @@ import procomp.core.common.DomainError;
 import procomp.core.common.Result;
 import procomp.core.git.GitHooksReport;
 import procomp.core.process.DiscoveryResult;
-import procomp.core.process.HealthState;
+import procomp.core.process.HealthStatus;
 import procomp.core.process.HostMemory;
 import procomp.core.process.ManagedProcessRecord;
 import procomp.core.process.Ownership;
 import procomp.core.process.PortSnapshot;
+import procomp.core.process.ProcessLifecycleState;
 import procomp.core.process.ProcessMemory;
 import procomp.core.project.Project;
 import procomp.core.project.ServiceDefinition;
@@ -501,6 +502,7 @@ public final class StatusShell {
             route,
             disc.ownership(),
             disc.provenance(),
+            disc.lifecycle(),
             disc.health(),
             service.port(),
             disc.pid(),
@@ -639,7 +641,8 @@ public final class StatusShell {
         Route route,
         Ownership ownership,
         Optional<String> provenance,
-        HealthState health,
+        ProcessLifecycleState lifecycle,
+        Optional<HealthStatus> health,
         Optional<Integer> port,
         Optional<Long> pid,
         Optional<Instant> startedAt,
@@ -658,7 +661,8 @@ public final class StatusShell {
             Route route,
             Ownership ownership,
             Optional<String> provenance,
-            HealthState health,
+            ProcessLifecycleState lifecycle,
+            Optional<HealthStatus> health,
             Optional<Integer> port,
             Optional<Long> pid,
             Optional<Instant> startedAt,
@@ -668,7 +672,7 @@ public final class StatusShell {
             Optional<String> healthNote
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
+                service, route, ownership, provenance, lifecycle, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
                 healthEndpoint, healthNote,
                 new ObservedBuildRun(BuildDisplayState.NO_BUILDER, Optional.empty(), Optional.empty()),
                 Optional.empty(),
@@ -681,7 +685,8 @@ public final class StatusShell {
             Route route,
             Ownership ownership,
             Optional<String> provenance,
-            HealthState health,
+            ProcessLifecycleState lifecycle,
+            Optional<HealthStatus> health,
             Optional<Integer> port,
             Optional<Long> pid,
             Optional<Instant> startedAt,
@@ -692,7 +697,7 @@ public final class StatusShell {
             ObservedBuildRun build
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
+                service, route, ownership, provenance, lifecycle, health, port, pid, startedAt, uptime, Optional.empty(), Optional.empty(), stale,
                 healthEndpoint, healthNote, build, Optional.empty(), Optional.empty()
             );
         }
@@ -702,7 +707,8 @@ public final class StatusShell {
             Route route,
             Ownership ownership,
             Optional<String> provenance,
-            HealthState health,
+            ProcessLifecycleState lifecycle,
+            Optional<HealthStatus> health,
             Optional<Integer> port,
             Optional<Long> pid,
             Optional<Instant> startedAt,
@@ -715,7 +721,7 @@ public final class StatusShell {
             Optional<GitShell.RepositoryStatusRow> git
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, rssBytes, Optional.empty(), stale,
+                service, route, ownership, provenance, lifecycle, health, port, pid, startedAt, uptime, rssBytes, Optional.empty(), stale,
                 healthEndpoint, healthNote, build, git.map(g -> g.repository().name()), git
             );
         }
@@ -725,7 +731,8 @@ public final class StatusShell {
             Route route,
             Ownership ownership,
             Optional<String> provenance,
-            HealthState health,
+            ProcessLifecycleState lifecycle,
+            Optional<HealthStatus> health,
             Optional<Integer> port,
             Optional<Long> pid,
             Optional<Instant> startedAt,
@@ -739,7 +746,7 @@ public final class StatusShell {
             Optional<GitShell.RepositoryStatusRow> git
         ) {
             this(
-                service, route, ownership, provenance, health, port, pid, startedAt, uptime, rssBytes, privateBytes, stale,
+                service, route, ownership, provenance, lifecycle, health, port, pid, startedAt, uptime, rssBytes, privateBytes, stale,
                 healthEndpoint, healthNote, build, git.map(g -> g.repository().name()), git
             );
         }
@@ -751,7 +758,13 @@ public final class StatusShell {
             Objects.requireNonNull(route, "route must not be null");
             Objects.requireNonNull(ownership, "ownership must not be null");
             Objects.requireNonNull(provenance, "provenance must not be null");
+            Objects.requireNonNull(lifecycle, "lifecycle must not be null");
             Objects.requireNonNull(health, "health must not be null");
+            if ((lifecycle == ProcessLifecycleState.RUNNING) != health.isPresent()) {
+                throw new IllegalArgumentException(
+                    "health must be present iff lifecycle is RUNNING (got lifecycle=" + lifecycle + ", health=" + health + ")"
+                );
+            }
             Objects.requireNonNull(port, "port must not be null");
             Objects.requireNonNull(pid, "pid must not be null");
             Objects.requireNonNull(startedAt, "startedAt must not be null");

@@ -136,7 +136,7 @@ final class ScenarioReplTest {
             );
 
             assertTrue(output.contains("\"owner\":\"UNMANAGED\""), "Expected pricing UNMANAGED:\n" + output);
-            assertTrue(output.contains("\"health\":\"CRASHED\""), "Expected orders CRASHED:\n" + output);
+            assertTrue(output.contains("\"state\":\"CRASHED\""), "Expected orders CRASHED:\n" + output);
             assertTrue(output.contains("\"stale\":true"), "Expected notifications stale=true:\n" + output);
         }
     }

@@ -41,7 +41,7 @@ public final class DiscoveryEngineTest {
             Optional.of("java")
         );
 
-        // Even right after start, HTTP 200 yields HEALTHY (never assumes STARTING)
+        // Even right after start, HTTP 200 yields RUNNING + HEALTHY
         DiscoveryResult healthyFresh = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.ManagedAlive(record, aliveProc, new HealthCheck.HttpResult(200, "OK"), Optional.of(T0)),
@@ -50,13 +50,14 @@ public final class DiscoveryEngineTest {
         Assert.assertEquals("orders", healthyFresh.target(), "target name");
         Assert.assertEquals(Ownership.MANAGED, healthyFresh.ownership(), "MANAGED ownership");
         Assert.assertEquals(Optional.of("procomp"), healthyFresh.provenance(), "procomp provenance");
-        Assert.assertEquals(HealthState.HEALTHY, healthyFresh.health(), "HTTP 200 yields HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, healthyFresh.lifecycle(), "alive process is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), healthyFresh.health(), "HTTP 200 yields HEALTHY");
         Assert.assertEquals(Optional.of(4201L), healthyFresh.pid(), "managed pid");
         Assert.assertFalse(healthyFresh.stale(), "same artifact timestamp is not stale");
         Assert.assertEquals(Optional.of(Duration.ofMinutes(5)), healthyFresh.uptime(T2), "uptime computed from startTime");
 
-        // HTTP 503 while alive yields STARTING, and newer artifact timestamp yields stale=true
-        DiscoveryResult startingStale = DiscoveryEngine.discover(new DiscoveryInput(
+        // HTTP 503 while alive yields RUNNING + UNHEALTHY, and newer artifact timestamp yields stale=true
+        DiscoveryResult unhealthyStale = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.ManagedAlive(
                 record,
@@ -66,9 +67,10 @@ public final class DiscoveryEngineTest {
             ),
             T2
         ));
-        Assert.assertEquals(Ownership.MANAGED, startingStale.ownership(), "still MANAGED");
-        Assert.assertEquals(HealthState.STARTING, startingStale.health(), "HTTP 503 yields STARTING");
-        Assert.assertTrue(startingStale.stale(), "newer artifact timestamp marks process stale");
+        Assert.assertEquals(Ownership.MANAGED, unhealthyStale.ownership(), "still MANAGED");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, unhealthyStale.lifecycle(), "HTTP 503 while alive is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), unhealthyStale.health(), "HTTP 503 yields UNHEALTHY");
+        Assert.assertTrue(unhealthyStale.stale(), "newer artifact timestamp marks process stale");
     }
 
     public static void testManagedDeadYieldsCrashedWithoutUptimeOrStale() {
@@ -96,7 +98,8 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.MANAGED, crashed.ownership(), "recorded managed process keeps MANAGED ownership");
         Assert.assertEquals(Optional.of("procomp"), crashed.provenance(), "procomp provenance");
-        Assert.assertEquals(HealthState.CRASHED, crashed.health(), "dead managed process is CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, crashed.lifecycle(), "dead managed process is CRASHED");
+        Assert.assertEquals(Optional.empty(), crashed.health(), "crashed process has no health");
         Assert.assertEquals(Optional.of(4201L), crashed.pid(), "retains crashed pid");
         Assert.assertFalse(crashed.stale(), "crashed process is never marked stale");
         Assert.assertEquals(Optional.empty(), crashed.uptime(T2), "crashed process has no uptime");
@@ -144,13 +147,14 @@ public final class DiscoveryEngineTest {
             T1.plusSeconds(5)
         ));
         Assert.assertEquals(Ownership.MANAGED, midStop.ownership(), "stopping process is MANAGED");
-        Assert.assertEquals(HealthState.STOPPING, midStop.health(), "within window is STOPPING");
+        Assert.assertEquals(ProcessLifecycleState.STOPPING, midStop.lifecycle(), "within window is STOPPING");
+        Assert.assertEquals(Optional.empty(), midStop.health(), "stopping process has no health");
         Assert.assertTrue(midStop.state() instanceof ProcessState.Managed.Stopping, "sealed state is Managed.Stopping");
         Assert.assertEquals(Optional.of(4201L), midStop.pid(), "stopping keeps PID");
         Assert.assertFalse(midStop.stale(), "stopping process is not marked stale");
         Assert.assertEquals(Optional.of(Duration.ofSeconds(305)), midStop.uptime(T1.plusSeconds(5)), "stopping retains uptime");
 
-        // 2. Alive past termination window -> self-heals back to normal HEALTHY/STARTING
+        // 2. Alive past termination window -> self-heals back to normal RUNNING (HEALTHY/UNHEALTHY)
         DiscoveryResult expiredHealthy = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.ManagedAlive(
@@ -162,8 +166,9 @@ public final class DiscoveryEngineTest {
             T1.plus(DiscoveryEngine.DEFAULT_TERMINATION_WINDOW)
         ));
         Assert.assertEquals(Ownership.MANAGED, expiredHealthy.ownership(), "expired stopping remains MANAGED");
-        Assert.assertEquals(HealthState.HEALTHY, expiredHealthy.health(), "expired stopping falls back to HEALTHY");
-        Assert.assertTrue(expiredHealthy.state() instanceof ProcessState.Managed.Healthy, "sealed state is Managed.Healthy");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, expiredHealthy.lifecycle(), "expired stopping falls back to RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), expiredHealthy.health(), "expired stopping falls back to HEALTHY");
+        Assert.assertTrue(expiredHealthy.state() instanceof ProcessState.Managed.Running, "sealed state is Managed.Running");
 
         // 3. Dead with Stopping record -> NONE / STOPPED (not CRASHED!)
         DiscoveryResult exitedCleanly = DiscoveryEngine.discover(new DiscoveryInput(
@@ -172,7 +177,8 @@ public final class DiscoveryEngineTest {
             T1.plusSeconds(2)
         ));
         Assert.assertEquals(Ownership.NONE, exitedCleanly.ownership(), "dead stopping process is NONE");
-        Assert.assertEquals(HealthState.STOPPED, exitedCleanly.health(), "dead stopping process is STOPPED, not CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, exitedCleanly.lifecycle(), "dead stopping process is STOPPED, not CRASHED");
+        Assert.assertEquals(Optional.empty(), exitedCleanly.health(), "stopped process has no health");
         Assert.assertTrue(exitedCleanly.state() instanceof ProcessState.Stopped, "sealed state is Stopped");
         Assert.assertEquals(Optional.empty(), exitedCleanly.pid(), "stopped has no pid");
     }
@@ -201,7 +207,7 @@ public final class DiscoveryEngineTest {
             Optional.of("java")
         );
 
-        // 1. IDE ancestor + failing health -> UNMANAGED ("IDE"), STARTING (NOT Conflict!)
+        // 1. IDE ancestor + failing health -> UNMANAGED ("IDE"), RUNNING + UNHEALTHY (NOT Conflict!)
         DiscoveryResult ideBooting = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.PortOccupied(listener, Optional.of(ideProcess), new HealthCheck.HttpFailure("Connection refused")),
@@ -209,11 +215,12 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.UNMANAGED, ideBooting.ownership(), "booting IDE child is UNMANAGED");
         Assert.assertEquals(Optional.of("IDE"), ideBooting.provenance(), "IDE provenance");
-        Assert.assertEquals(HealthState.STARTING, ideBooting.health(), "booting IDE is STARTING");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ideBooting.lifecycle(), "IDE process is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), ideBooting.health(), "unhealthy IDE is UNHEALTHY");
         Assert.assertEquals(Optional.of(5510L), ideBooting.pid(), "listener pid");
         Assert.assertFalse(ideBooting.stale(), "unmanaged process is never stale");
 
-        // 2. IDE ancestor + passing health -> UNMANAGED ("IDE"), HEALTHY
+        // 2. IDE ancestor + passing health -> UNMANAGED ("IDE"), RUNNING + HEALTHY
         DiscoveryResult ideHealthy = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.PortOccupied(listener, Optional.of(ideProcess), new HealthCheck.HttpResult(200, "OK")),
@@ -221,7 +228,8 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.UNMANAGED, ideHealthy.ownership(), "healthy IDE child is UNMANAGED");
         Assert.assertEquals(Optional.of("IDE"), ideHealthy.provenance(), "IDE provenance");
-        Assert.assertEquals(HealthState.HEALTHY, ideHealthy.health(), "healthy IDE is HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, ideHealthy.lifecycle(), "healthy IDE is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), ideHealthy.health(), "healthy IDE is HEALTHY");
 
         // 3. VS Code Insiders / Cursor / macOS path variations recognized as IDE
         ObservedProcess vscodeInsiders = new ObservedProcess(
@@ -268,9 +276,10 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.UNMANAGED, shellHealthy.ownership(), "healthy shell listener is UNMANAGED");
         Assert.assertEquals(Optional.of("shell"), shellHealthy.provenance(), "folder named 'code' must not match IDE");
-        Assert.assertEquals(HealthState.HEALTHY, shellHealthy.health(), "204 is 2xx -> HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, shellHealthy.lifecycle(), "healthy shell listener is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), shellHealthy.health(), "204 is 2xx -> HEALTHY");
 
-        // 5. Non-IDE listener failing health -> CONFLICT, STARTING
+        // 5. Non-IDE listener failing health -> CONFLICT, RUNNING + UNHEALTHY
         DiscoveryResult conflict = DiscoveryEngine.discover(new DiscoveryInput(
             target,
             new DiscoveryEvidence.PortOccupied(
@@ -281,7 +290,8 @@ public final class DiscoveryEngineTest {
             T2
         ));
         Assert.assertEquals(Ownership.CONFLICT, conflict.ownership(), "non-IDE listener failing health is CONFLICT");
-        Assert.assertEquals(HealthState.STARTING, conflict.health(), "CONFLICT health is STARTING");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, conflict.lifecycle(), "CONFLICT lifecycle is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), conflict.health(), "CONFLICT health is UNHEALTHY");
         Assert.assertEquals(Optional.of(5512L), conflict.pid(), "CONFLICT pid retained");
 
         // 6. No managed record and no listener -> NONE, STOPPED
@@ -292,7 +302,8 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.NONE, stopped.ownership(), "no process -> NONE");
         Assert.assertEquals(Optional.empty(), stopped.provenance(), "NONE has empty provenance");
-        Assert.assertEquals(HealthState.STOPPED, stopped.health(), "no process -> STOPPED");
+        Assert.assertEquals(ProcessLifecycleState.STOPPED, stopped.lifecycle(), "no process -> STOPPED");
+        Assert.assertEquals(Optional.empty(), stopped.health(), "stopped has no health");
         Assert.assertEquals(Optional.empty(), stopped.pid(), "NONE has empty pid");
     }
 
@@ -313,14 +324,16 @@ public final class DiscoveryEngineTest {
             new DiscoveryEvidence.ManagedAlive(tcpRec, tcpProc, new HealthCheck.TcpResult(true), Optional.empty()),
             T1
         ));
-        Assert.assertEquals(HealthState.HEALTHY, tcpListening.health(), "port-only target is HEALTHY when TCP listening");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, tcpListening.lifecycle(), "port-only target is RUNNING when TCP listening");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), tcpListening.health(), "port-only target is HEALTHY when TCP listening");
 
         DiscoveryResult tcpNotYet = DiscoveryEngine.discover(new DiscoveryInput(
             tcpOnly,
             new DiscoveryEvidence.ManagedAlive(tcpRec, tcpProc, new HealthCheck.TcpResult(false), Optional.empty()),
             T1
         ));
-        Assert.assertEquals(HealthState.STARTING, tcpNotYet.health(), "port-only target is STARTING when TCP not listening");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, tcpNotYet.lifecycle(), "port-only target is RUNNING when TCP not listening");
+        Assert.assertEquals(Optional.of(HealthStatus.UNHEALTHY), tcpNotYet.health(), "port-only target is UNHEALTHY when TCP not listening");
 
         // Neither port nor healthPath -> process alive determines HEALTHY
         ProcessTarget workerOnly = new ProcessTarget(
@@ -338,7 +351,8 @@ public final class DiscoveryEngineTest {
             new DiscoveryEvidence.ManagedAlive(workerRec, workerProc, HealthCheck.None.INSTANCE, Optional.empty()),
             T1
         ));
-        Assert.assertEquals(HealthState.HEALTHY, workerHealthy.health(), "no port/healthPath is HEALTHY whenever process is alive");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, workerHealthy.lifecycle(), "no port/healthPath is RUNNING whenever process is alive");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), workerHealthy.health(), "no port/healthPath is HEALTHY whenever process is alive");
     }
 
     public static void testMatchesManagedProcessAndDiscoveryEvidenceInvariants() {
@@ -412,7 +426,8 @@ public final class DiscoveryEngineTest {
         ));
         Assert.assertEquals(Ownership.UNMANAGED, recycledIde.ownership(), "recycled PID from IDE classified as UNMANAGED");
         Assert.assertEquals(Optional.of("IDE"), recycledIde.provenance(), "recycled PID has IDE provenance");
-        Assert.assertEquals(HealthState.HEALTHY, recycledIde.health(), "recycled PID is HEALTHY");
+        Assert.assertEquals(ProcessLifecycleState.RUNNING, recycledIde.lifecycle(), "recycled PID is RUNNING");
+        Assert.assertEquals(Optional.of(HealthStatus.HEALTHY), recycledIde.health(), "recycled PID is HEALTHY");
 
         // 5. Dead managed record with free port -> ManagedDead -> MANAGED CRASHED
         DiscoveryResult stillCrashed = DiscoveryEngine.discover(new DiscoveryInput(
@@ -421,7 +436,8 @@ public final class DiscoveryEngineTest {
             T2
         ));
         Assert.assertEquals(Ownership.MANAGED, stillCrashed.ownership(), "dead managed record with free port remains MANAGED");
-        Assert.assertEquals(HealthState.CRASHED, stillCrashed.health(), "dead managed record with free port remains CRASHED");
+        Assert.assertEquals(ProcessLifecycleState.CRASHED, stillCrashed.lifecycle(), "dead managed record with free port remains CRASHED");
+        Assert.assertEquals(Optional.empty(), stillCrashed.health(), "crashed process has no health");
         Assert.assertEquals(Optional.of(1111L), stillCrashed.pid(), "crashed managed pid retained");
     }
 }

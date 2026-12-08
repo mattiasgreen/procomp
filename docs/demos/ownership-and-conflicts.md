@@ -8,17 +8,17 @@ Verifies 'never kill what you do not own': Unmanaged IDE Service reuse on start,
 ```console
 $ procomp start pricing
 Scope: Explicit selection (1 service)
-pricing: reused UNMANAGED (IDE) [PID 10000, HEALTHY]
+pricing: reused UNMANAGED (IDE) [PID 10000, RUNNING/HEALTHY]
   note: route remains REMOTE (run 'procomp route pricing local' to route locally)
 Summary: 0 started, 1 reused.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       -        no
-orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       -        no
-pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  5s      142 MB  -        no
-notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       -        no
+SERVICE        ROUTE   OWNER            STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  16161  -      -       -       -        no
+orders         REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  18101  -      -       -       -        no
+pricing        REMOTE  UNMANAGED (IDE)  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  5s      142 MB  -        no
+notifications  REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  18103  -      -       -       -        no
 Gateway: port 18080, NONE, STOPPED, OFFLINE
 Memory: 142 MB RSS (1 service)
 ```
@@ -33,11 +33,11 @@ Summary: 0 stopped, 1 Unmanaged spared.
 
 $ procomp status
 Project: procomp-e2e
-SERVICE        ROUTE   OWNER            HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
-broker         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  16161  -      -       -       -        no
-orders         REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18101  -      -       -       -        no
-pricing        REMOTE  UNMANAGED (IDE)  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  10s     142 MB  -        no
-notifications  REMOTE  NONE             STOPPED  NO_BUILDER  NO_REPO  18103  -      -       -       -        no
+SERVICE        ROUTE   OWNER            STATE    HEALTH   BUILD       GIT      PORT   PID    UPTIME  RSS     PRIVATE  STALE
+broker         REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  16161  -      -       -       -        no
+orders         REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  18101  -      -       -       -        no
+pricing        REMOTE  UNMANAGED (IDE)  RUNNING  HEALTHY  NO_BUILDER  NO_REPO  18102  10000  10s     142 MB  -        no
+notifications  REMOTE  NONE             STOPPED  -        NO_BUILDER  NO_REPO  18103  -      -       -       -        no
 Gateway: port 18080, NONE, STOPPED, OFFLINE
 Memory: 142 MB RSS (1 service)
 ```
@@ -55,7 +55,8 @@ Port:            18101
 Desired Route:   REMOTE
 Live Route:      OFFLINE
 Owner:           CONFLICT (unknown)
-Health:          STARTING
+State:           RUNNING
+Health:          UNHEALTHY
 PID:             10001
 Uptime:          5s
 Stale:           no
@@ -76,7 +77,7 @@ Build Run:       NO_BUILDER
 
 ```console
 $ procomp gateway start
-Gateway: reused UNMANAGED (shell) [PID 10002, HEALTHY] -> http://127.0.0.1:18080
+Gateway: reused UNMANAGED (shell) [PID 10002, RUNNING/HEALTHY] -> http://127.0.0.1:18080
 
 $ procomp gateway reconcile
 Gateway: reconciled 4 route mapping(s) on http://127.0.0.1:18080 (IN_SYNC)
@@ -85,6 +86,7 @@ $ procomp gateway status
 Gateway:         wiremock (http://127.0.0.1:18080)
 Port:            18080
 Owner:           UNMANAGED (shell)
+State:           RUNNING
 Health:          HEALTHY
 PID:             10002
 Uptime:          5s

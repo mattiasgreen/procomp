@@ -121,7 +121,7 @@ public final class EndToEndCliWorkflowSmokeTest {
             ProcessResult statusText = runShim(isWindows, javaHome, stateDir,
                 "--config", configFile.toString(), "status");
             Assert.assertEquals(0, statusText.exitCode(), "status table exits 0; stderr=" + statusText.stderr());
-            for (String header : List.of("SERVICE", "ROUTE", "OWNER", "HEALTH", "PORT", "PID", "UPTIME", "STALE")) {
+            for (String header : List.of("SERVICE", "ROUTE", "OWNER", "STATE", "HEALTH", "PORT", "PID", "UPTIME", "STALE")) {
                 Assert.assertContains(statusText.stdout(), header, "status table header " + header);
             }
             Assert.assertContains(statusText.stdout(), "IN SYNC", "status table Gateway summary IN SYNC");
@@ -137,6 +137,7 @@ public final class EndToEndCliWorkflowSmokeTest {
             JsonValue.JsonObject gwObj = obj(statusObj, "gateway");
             Assert.assertTrue(bool(gwObj, "configured"), "gateway configured");
             Assert.assertEquals("MANAGED", str(gwObj, "owner"), "gateway owner MANAGED");
+            Assert.assertEquals("RUNNING", str(gwObj, "state"), "gateway state RUNNING");
             Assert.assertEquals("HEALTHY", str(gwObj, "health"), "gateway health HEALTHY");
             Assert.assertEquals("IN_SYNC", str(gwObj, "syncStatus"), "gateway IN_SYNC");
             gwPid = numLong(gwObj, "pid");
@@ -148,6 +149,7 @@ public final class EndToEndCliWorkflowSmokeTest {
             Assert.assertEquals("orders", str(ordersJson, "service"), "orders first");
             Assert.assertEquals("LOCAL", str(ordersJson, "route"), "orders route LOCAL");
             Assert.assertEquals("MANAGED", str(ordersJson, "owner"), "orders owner MANAGED");
+            Assert.assertEquals("RUNNING", str(ordersJson, "state"), "orders state RUNNING");
             Assert.assertEquals("HEALTHY", str(ordersJson, "health"), "orders health HEALTHY");
             Assert.assertEquals((long) ordersPort, numLong(ordersJson, "port"), "orders port");
             ordersPid = numLong(ordersJson, "pid");
@@ -158,7 +160,8 @@ public final class EndToEndCliWorkflowSmokeTest {
             Assert.assertEquals("billing", str(billingJson, "service"), "billing second");
             Assert.assertEquals("REMOTE", str(billingJson, "route"), "billing route REMOTE");
             Assert.assertEquals("NONE", str(billingJson, "owner"), "billing owner NONE");
-            Assert.assertEquals("STOPPED", str(billingJson, "health"), "billing STOPPED");
+            Assert.assertEquals("STOPPED", str(billingJson, "state"), "billing state STOPPED");
+            Assert.assertEquals(JsonValue.JsonNull.INSTANCE, billingJson.get("health").orElseThrow(), "billing health null");
 
             // 6. inspect orders --json
             ProcessResult inspectRes = runJep458(javaExe, javaHome, stateDir,
@@ -167,6 +170,7 @@ public final class EndToEndCliWorkflowSmokeTest {
             Assert.assertNotContains(inspectRes.stdout(), "e2e-top-secret-token", "inspect never leaks secrets");
             JsonValue.JsonObject inspectObj = asObj(inspectRes.stdout());
             Assert.assertEquals("MANAGED", str(inspectObj, "owner"), "inspect owner");
+            Assert.assertEquals("RUNNING", str(inspectObj, "state"), "inspect state");
             Assert.assertEquals("HEALTHY", str(inspectObj, "health"), "inspect health");
             Assert.assertEquals("LOCAL", str(inspectObj, "desiredRoute"), "inspect desiredRoute");
             Assert.assertEquals(ordersPid, numLong(inspectObj, "pid"), "inspect pid matches");
@@ -192,6 +196,7 @@ public final class EndToEndCliWorkflowSmokeTest {
             Assert.assertEquals(1, arr(driftedGw, "drifted").size(), "1 drifted service");
             JsonValue.JsonObject ordersAfterFlip = (JsonValue.JsonObject) arr(driftedObj, "services").get(0);
             Assert.assertEquals("REMOTE", str(ordersAfterFlip, "route"), "orders route updated to REMOTE");
+            Assert.assertEquals("RUNNING", str(ordersAfterFlip, "state"), "orders process still RUNNING");
             Assert.assertEquals("HEALTHY", str(ordersAfterFlip, "health"), "orders process still HEALTHY");
 
             ProcessResult reconcileRemote = runJep458(javaExe, javaHome, stateDir,
@@ -219,12 +224,14 @@ public final class EndToEndCliWorkflowSmokeTest {
 
             JsonValue.JsonObject afterStopObj = asObj(runJep458(javaExe, javaHome, stateDir,
                 "--config", configFile.toString(), "status", "--json").stdout());
+            Assert.assertEquals("RUNNING", str(obj(afterStopObj, "gateway"), "state"), "gateway still RUNNING");
             Assert.assertEquals("HEALTHY", str(obj(afterStopObj, "gateway"), "health"), "gateway still HEALTHY");
             Assert.assertEquals("IN_SYNC", str(obj(afterStopObj, "gateway"), "syncStatus"), "gateway still IN_SYNC");
             JsonValue.JsonObject ordersAfterStop = (JsonValue.JsonObject) arr(afterStopObj, "services").get(0);
             Assert.assertEquals("LOCAL", str(ordersAfterStop, "route"), "stop never mutates Routing Table");
             Assert.assertEquals("NONE", str(ordersAfterStop, "owner"), "orders owner NONE after stop");
-            Assert.assertEquals("STOPPED", str(ordersAfterStop, "health"), "orders STOPPED after stop");
+            Assert.assertEquals("STOPPED", str(ordersAfterStop, "state"), "orders state STOPPED after stop");
+            Assert.assertEquals(JsonValue.JsonNull.INSTANCE, ordersAfterStop.get("health").orElseThrow(), "orders health null after stop");
 
             // 10. gateway stop -> stops Managed Gateway and status reports OFFLINE
             ProcessResult gwStop = runJep458(javaExe, javaHome, stateDir,
@@ -236,7 +243,8 @@ public final class EndToEndCliWorkflowSmokeTest {
             JsonValue.JsonObject finalStatus = asObj(runJep458(javaExe, javaHome, stateDir,
                 "--config", configFile.toString(), "status", "--json").stdout());
             Assert.assertEquals("NONE", str(obj(finalStatus, "gateway"), "owner"), "gateway owner NONE");
-            Assert.assertEquals("STOPPED", str(obj(finalStatus, "gateway"), "health"), "gateway STOPPED");
+            Assert.assertEquals("STOPPED", str(obj(finalStatus, "gateway"), "state"), "gateway state STOPPED");
+            Assert.assertEquals(JsonValue.JsonNull.INSTANCE, obj(finalStatus, "gateway").get("health").orElseThrow(), "gateway health null");
             Assert.assertEquals("OFFLINE", str(obj(finalStatus, "gateway"), "syncStatus"), "gateway OFFLINE");
         } finally {
             killTrackedOrPersistedProcesses(ordersPid, gwPid, stateDir.resolve("e2e-acme"));

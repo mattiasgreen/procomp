@@ -418,7 +418,9 @@ public final class ProcessCli {
             String ownerText = item.discovery().ownership().name()
                 + item.discovery().provenance().map(p -> " (" + p + ")").orElse("");
             String actionWord = item.disposition() == StartDisposition.SPAWNED ? "spawned" : "reused";
-            out.println(item.service() + ": " + actionWord + " " + ownerText + " [" + pidText + ", " + item.discovery().health().name() + "]");
+            String stateLabel = item.discovery().lifecycle().name()
+                + item.discovery().health().map(h -> "/" + h.name()).orElse("");
+            out.println(item.service() + ": " + actionWord + " " + ownerText + " [" + pidText + ", " + stateLabel + "]");
             if (item.desiredRoute() == Route.REMOTE) {
                 out.println("  note: route remains REMOTE (run 'procomp route " + item.service() + " local' to route locally)");
             }
@@ -446,14 +448,16 @@ public final class ProcessCli {
             String pidText = item.discovery().pid().map(p -> "PID " + p).orElse("PID -");
             String ownerText = item.discovery().ownership().name()
                 + item.discovery().provenance().map(p -> " (" + p + ")").orElse("");
+            String stateLabel = item.discovery().lifecycle().name()
+                + item.discovery().health().map(h -> "/" + h.name()).orElse("");
             switch (item.disposition()) {
                 case RESTARTED -> {
                     restarted++;
-                    out.println(item.service() + ": restarted " + ownerText + " [" + pidText + ", " + item.discovery().health().name() + "]");
+                    out.println(item.service() + ": restarted " + ownerText + " [" + pidText + ", " + stateLabel + "]");
                 }
                 case SPAWNED -> {
                     spawned++;
-                    out.println(item.service() + ": spawned " + ownerText + " [" + pidText + ", " + item.discovery().health().name() + "]");
+                    out.println(item.service() + ": spawned " + ownerText + " [" + pidText + ", " + stateLabel + "]");
                 }
                 case SPARED_UNMANAGED -> {
                     sparedUnmanaged++;
@@ -559,7 +563,8 @@ public final class ProcessCli {
         out.println("Live Route:      " + report.liveGatewayRoute().orElse("none (no Gateway configured)"));
         out.println("Owner:           " + report.ownership().name()
             + report.provenance().map(p -> " (" + p + ")").orElse(""));
-        out.println("Health:          " + report.health().name());
+        out.println("State:           " + report.lifecycle().name());
+        out.println("Health:          " + report.health().map(Enum::name).orElse("-"));
         out.println("PID:             " + report.pid().map(Object::toString).orElse("-"));
         out.println("Uptime:          " + report.uptime().map(CliFormat::formatDuration).orElse("-"));
         out.println("Stale:           " + (report.stale() ? "YES" : "no"));
